@@ -1,8 +1,13 @@
 // routes/exammode.js — standalone "Exam Mode": upload course material, AI
 // walks the student through it step by step, then a conversational Q&A phase
 // checks understanding, then a real timed Quiz gets generated and graded
-// against the material — with pass/fail feedback and retake advice. Gated
-// behind the Exam Mode plan and above (see requireExamModeAccess below).
+// against the material — with pass/fail feedback and retake advice.
+//
+// Free vs paid: uploading material, the walkthrough, and the Q&A chat are
+// open to every account — only the two genuinely costly/premium actions
+// (finding real past questions via live web search, and generating the
+// actual timed exam) are gated behind the Exam Mode plan (see
+// requireExamModeAccess below, and which routes it's actually applied to).
 const express         = require('express');
 const router          = express.Router();
 const auth            = require('../middlewares/auth');
@@ -10,29 +15,39 @@ const ExamModeSession = require('../models/ExamModeSession');
 const Quiz            = require('../models/Quiz');
 const QuizResult       = require('../models/QuizResult');
 const TopicMastery    = require('../models/TopicMastery');
-const { gemini }      = require('../utils/ai');
+const { gemini, withTimeout } = require('../utils/ai');
 const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
 const { extractPdfText, pdfParseAvailable } = require('../utils/pdfExtract');
 const { resolveUploadedFiles } = require('../utils/blobFetch');
 const { DISCIPLINE_MIXED_INSTRUCTION } = require('../utils/disciplinePrompt');
 
 // Only Exam Mode and plans that already include it (see the `examMode` flag
-// on each Package.access in models/Package.js).
-async function requireExamModeAccess(req, res, next) {
+// on each Package.access in models/Package.js). Applied per-route, not to
+// the whole router — see the header comment above. The plain check is used
+// two ways: as Express middleware (generate-exam, retake, add-questions —
+// routes that are ALWAYS gated) and called directly inline inside
+// find-past-questions, where only one of its two sources needs the gate.
+async function checkExamModeAccess(userId) {
   try {
-    const plan     = await getUserPlan(req.user.userId);
+    const plan     = await getUserPlan(userId);
     const features = await getPlanFeatures(plan);
     if (!features.examMode) {
-      return res.status(403).json({
+      return {
         error:    'plan_required',
         message:  'Exam Mode is available on the Exam Mode plan and above.',
         required: 'exam_mode',
-      });
+      };
     }
-    next();
+    return null;
   } catch (err) {
-    next(); // fail open so a DB error doesn't permanently lock users out
+    return null; // fail open so a DB error doesn't permanently lock users out
   }
+}
+
+async function requireExamModeAccess(req, res, next) {
+  const err = await checkExamModeAccess(req.user.userId);
+  if (err) return res.status(403).json(err);
+  next();
 }
 
 // ── Shared monthly quota — same check/counter as POST /quizzes/generate-quiz
@@ -102,6 +117,7 @@ function buildExamPrompt(session, askFor, coveredTopics, weakTopics) {
     ? 'AI-synthesized practice-style past questions for this subject (NOT verified as real past papers — treat as a style/difficulty guide only, not confirmed fact)'
     : 'Real past exam questions for this subject';
   return `You are a ruthless, expert examiner setting an EXTREMELY HARD, in-depth, COMPREHENSIVE exam paper for ${session.subject} — the kind only a student with genuine mastery of the entire material can pass.
+${session.targetGrade ? `\nThis student is specifically aiming for ${session.targetGrade} — calibrate difficulty to genuinely test whether they're ready for that standard, not just a bare pass.` : ''}
 
 ${DISCIPLINE_MIXED_INSTRUCTION}
 
@@ -289,7 +305,7 @@ async function generateMoreExamQuestions(session, quiz, requestedCount) {
 // explicitly labeled as NOT real/verified. Returns pastQuestionsText ready
 // to pass straight into /create. Doesn't touch any session — this can be
 // called (and re-called, to try the other source) before one exists.
-router.post('/find-past-questions', auth, requireExamModeAccess, async (req, res) => {
+router.post('/find-past-questions', auth, async (req, res) => {
   try {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
@@ -300,6 +316,11 @@ router.post('/find-past-questions', auth, requireExamModeAccess, async (req, res
     if (!subject) return res.status(400).json({ error: 'Subject is required.' });
 
     if (source === 'web') {
+      // Only the live-web-search path is gated — it's the genuinely costly
+      // one. The AI-practice path below needs no plan at all.
+      const planErr = await checkExamModeAccess(req.user.userId);
+      if (planErr) return res.status(403).json(planErr);
+
       const prompt = `Find real past exam questions for "${subject}"${title ? ` — specifically: ${title}` : ''} by searching the web for actual past papers, question banks, or sample questions from real courses, textbooks, or institutions.
 
 Compile the most representative real questions you find into a clean, readable list — one question per line or short paragraph, grouped by topic if there's a natural grouping. Include enough of each question that its content and difficulty level are clear.
@@ -356,7 +377,7 @@ Write ONLY the questions — no preamble, no meta-commentary, and do not claim o
 // ── POST /api/exammode/create ─────────────────────────────────────────────────
 // Accepts EITHER: multipart (fields: title, subject; files: docs) OR
 // JSON: { title, subject, pastedText }
-router.post('/create', auth, requireExamModeAccess, async (req, res) => {
+router.post('/create', auth, async (req, res) => {
   try {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
@@ -366,6 +387,7 @@ router.post('/create', auth, requireExamModeAccess, async (req, res) => {
 
     const title   = (req.body?.title   || '').trim();
     const subject = (req.body?.subject || '').trim();
+    const targetGrade = (req.body?.targetGrade || '').trim().slice(0, 40);
     if (!title)   return res.status(400).json({ error: 'A title for this exam session is required.' });
     if (!subject) return res.status(400).json({ error: 'Subject is required.' });
 
@@ -451,7 +473,7 @@ router.post('/create', auth, requireExamModeAccess, async (req, res) => {
       const materialSection = usingVisionFiles
         ? `The course material is attached as a PDF file — read all text AND any diagrams, charts, tables, photos, or images it contains.`
         : `Course material:\n${combinedText}`;
-      return `You are an expert tutor preparing a student for an exam on ${subject}.
+      return `You are an expert tutor preparing a student for an exam on ${subject}.${targetGrade ? ` They are specifically aiming for ${targetGrade} — teach at the depth that actually requires, not just enough to scrape a pass.` : ''}
 
 ${materialSection}
 
@@ -522,6 +544,7 @@ RULES:
       userId: req.user.userId,
       title,
       subject,
+      targetGrade,
       uploadedFiles,
       combinedText,
       pastQuestionsFiles,
@@ -537,6 +560,7 @@ RULES:
       id:                    session._id,
       title:                 session.title,
       subject:               session.subject,
+      targetGrade:           session.targetGrade,
       walkthroughIntro:      session.walkthroughIntro,
       walkthrough:           session.walkthrough,
       filesProcessed:        uploadedFiles.length,
@@ -551,10 +575,10 @@ RULES:
 
 // ── POST /api/exammode/:id/qa-chat ────────────────────────────────────────────
 // Conversational Q&A grounded in the session's material — same ephemeral,
-// client-held-history pattern as /gamification/tutor-chat. Not subject to
-// that route's daily message cap: this chat is core to a feature that's
-// already gated behind a paid plan, not a bonus widget.
-router.post('/:id/qa-chat', auth, requireExamModeAccess, async (req, res) => {
+// client-held-history pattern as /gamification/tutor-chat. Draws on the same
+// shared monthly AI-generation quota as everything else now that this route
+// is reachable without the Exam Mode plan (see the file header comment).
+router.post('/:id/qa-chat', auth, async (req, res) => {
   try {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
@@ -565,9 +589,16 @@ router.post('/:id/qa-chat', auth, requireExamModeAccess, async (req, res) => {
     const session = await ExamModeSession.findOne({ _id: req.params.id, userId: req.user.userId });
     if (!session) return res.status(404).json({ error: 'Exam session not found.' });
 
+    const quotaError = await checkAndReportQuota(req.user.userId);
+    if (quotaError) return res.status(403).json(quotaError);
+
+    // A longer window than most chat features here on purpose — the tutor
+    // needs real visibility into what it's ALREADY asked about to genuinely
+    // avoid repeating itself, not just the last couple of exchanges.
     const historyText = Array.isArray(history)
-      ? history.slice(-6).map(h => `${h.role === 'user' ? 'Student' : 'Tutor'}: ${h.content}`).join('\n')
+      ? history.slice(-16).map(h => `${h.role === 'user' ? 'Student' : 'Tutor'}: ${h.content}`).join('\n')
       : '';
+    const targetLine = session.targetGrade ? ` This student is aiming for ${session.targetGrade} — question them at the depth that actually requires.` : '';
 
     // `start` — the Understanding phase opens with the TUTOR asking a
     // question, not the student; the frontend fires this once, silently,
@@ -578,7 +609,7 @@ router.post('/:id/qa-chat', auth, requireExamModeAccess, async (req, res) => {
 
 ${session.combinedText.slice(0, 40000)}
 
-This is the very first message of the session — there is nothing from the student to respond to yet. Open by asking ONE genuinely good question that tests real understanding of an important point in the material (not a trivial recall question). You may add one short, warm sentence before it, but get to the question quickly — don't explain what you're about to do.
+This is the very first message of the session — there is nothing from the student to respond to yet.${targetLine} Open by asking ONE genuinely good question that tests real understanding of an important point in the material (not a trivial recall question). You may add one short, warm sentence before it, but get to the question quickly — don't explain what you're about to do.
 
 Return ONLY valid JSON: { "reply": "...", "readyForExam": false }`
       : `You are an expert exam-prep tutor running a Q&A study session with a student on ${session.subject}, grounded in this material:
@@ -587,21 +618,31 @@ ${session.combinedText.slice(0, 40000)}
 ${historyText ? `\nConversation so far:\n${historyText}\n` : ''}
 Student's new message: "${message.trim()}"
 
-Your job: question the student on the material (don't just answer whatever they ask — actively test their understanding), give honest feedback on their answers, and correct misunderstandings, THEN ask the next question yourself — the student should always have a question of yours to answer, never be left waiting for them to think of one. If a calculation is involved, show the full step-by-step working, not just the final answer. Once they've engaged substantively across several exchanges and seem to genuinely understand the material, start naturally offering to move to the timed exam. No markdown headers.
+Your job: question the student on the material (don't just answer whatever they ask — actively test their understanding), give honest feedback on their answers, and correct misunderstandings, THEN ask the next question yourself — the student should always have a question of yours to answer, never be left waiting for them to think of one. If a calculation is involved, show the full step-by-step working, not just the final answer.${targetLine} Once they've engaged substantively across several exchanges and seem to genuinely understand the material, start naturally offering to move to the timed exam. No markdown headers.
 
-Match your length to the moment: most exchanges here should be short and conversational (1-3 sentences) — feedback plus your next question, keep it moving. When they ask you to explain something, say "why", "I don't get it", or ask a genuinely conceptual question, go as deep and thorough as it needs, with full working for any calculation — don't cut a real explanation short just to stay brief, but still follow it with your next question once you're done explaining.
+This is exam prep under real time pressure, not an open-ended study chat — the material can be long and the student doesn't have time to dwell on one idea. Look at "Conversation so far" above: once a topic or question has been asked about ONCE, move ON to a genuinely different part of the material in your NEXT question — never ask about the same topic, concept, or question again in this conversation, even reworded, even if their answer was wrong, even if they only partly answered it, and even if an earlier question of yours never got a direct answer at all (correct a wrong answer briefly if needed, note a skipped one in passing at most, then move on — do NOT circle back to re-ask it later in the conversation). One pass over a topic is enough; breadth matters more than making sure every question got fully resolved. Prioritize covering as much distinct ground from the material as you reasonably can before they move to the timed exam.
+
+Match your length to the moment: most exchanges here should be short and conversational (1-3 sentences) — feedback plus your next question, keep it moving. When they ask you to explain something, say "why", "I don't get it", or ask a genuinely conceptual question, go as deep and thorough as it needs, with full working for any calculation — don't cut a real explanation short just to stay brief, but still follow it with your next question (on a NEW topic) once you're done explaining.
 
 Return ONLY valid JSON: { "reply": "...", "readyForExam": true or false }
 readyForExam should only be true once real understanding has been demonstrated across the conversation — never on the very first message.`;
 
     let reply, readyForExam = false;
     try {
-      const parsed = await gemini.generateJSON(prompt, { maxOutputTokens: 1500, temperature: 0.7 });
+      // Bounded well under both the frontend's 55s abort and Vercel's 60s
+      // function timeout — a slow/rate-limited AI backend should fail
+      // cleanly and fast here, not hang until the platform kills the
+      // connection with no usable response at all.
+      const parsed = await withTimeout(
+        gemini.generateJSON(prompt, { maxOutputTokens: 1500, temperature: 0.7 }),
+        25000,
+        'Your tutor is taking longer than usual to respond. Please try again.'
+      );
       reply = parsed.reply;
       readyForExam = parsed.readyForExam === true;
     } catch (aiErr) {
       console.error('[exammode] qa-chat AI error:', aiErr.message);
-      return res.status(500).json({ error: 'AI failed to respond. Try again.' });
+      return res.status(503).json({ error: aiErr.message === 'Your tutor is taking longer than usual to respond. Please try again.' ? aiErr.message : 'AI failed to respond. Try again.' });
     }
     if (!reply) return res.status(500).json({ error: 'AI returned an empty response.' });
 
@@ -810,7 +851,7 @@ Return ONLY valid JSON: { "advice": "..." }`;
 });
 
 // ── GET /api/exammode/sessions ─────────────────────────────────────────────────
-router.get('/sessions', auth, requireExamModeAccess, async (req, res) => {
+router.get('/sessions', auth, async (req, res) => {
   try {
     const sessions = await ExamModeSession.find({ userId: req.user.userId })
       .select('-combinedText -pastQuestionsText').sort({ createdAt: -1 }).lean();
@@ -821,7 +862,7 @@ router.get('/sessions', auth, requireExamModeAccess, async (req, res) => {
 });
 
 // ── GET /api/exammode/:id ───────────────────────────────────────────────────────
-router.get('/:id', auth, requireExamModeAccess, async (req, res) => {
+router.get('/:id', auth, async (req, res) => {
   try {
     const session = await ExamModeSession
       .findOne({ _id: req.params.id, userId: req.user.userId })

@@ -9,7 +9,7 @@ const StudyPlan = require('../models/StudyPlan');
 const FlashcardSet = require('../models/FlashcardSet');
 const ActivityLog = require('../models/ActivityLog');
 
-const { gemini, capText } = require('../utils/ai');
+const { gemini, capText, withTimeout } = require('../utils/ai');
 const { resolveSpecificSubject, escapeRegExp } = require('../utils/subjectResolver');
 const { computeAndSyncUserStats } = require('../utils/userStats');
 const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
@@ -361,7 +361,10 @@ Strong subjects: ${strongSubjects.length > 0 ? strongSubjects.join(', ') : 'none
 ${userInterests.length > 0 ? `Stated interests: ${userInterests.join(', ')}` : ''}
 
 Return ONLY valid JSON: { "tip": "..." }`;
-        const parsed = await gemini.generateJSON(tipPrompt, { maxOutputTokens: 150 });
+        // A slow model (rate-limited, falling back across several before one
+        // answers) must never be allowed to hold up the whole profile load —
+        // this tip is a nice-to-have, so 10s and a fallback beats a 500.
+        const parsed = await withTimeout(gemini.generateJSON(tipPrompt, { maxOutputTokens: 150 }), 10000);
         if (parsed.tip && parsed.tip.trim()) studyTip = parsed.tip.trim();
       } catch (_) {
         // keep the deterministic fallback tip computed above

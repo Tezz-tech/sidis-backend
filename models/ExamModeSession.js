@@ -10,6 +10,12 @@ const ExamModeSessionSchema = new mongoose.Schema({
   userId:  { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   title:   { type: String, required: true },
   subject: { type: String, required: true },
+  // Optional — what grade/score the student is aiming for (free text: "A",
+  // "90%", "First Class", a local grading scheme — too varied globally for
+  // an enum). Shown next to the subject throughout and fed into the
+  // walkthrough/Q&A/exam prompts so difficulty and depth are calibrated to
+  // actually get them there, not just to a generic pass.
+  targetGrade: { type: String, default: '' },
 
   uploadedFiles: [{
     name:       String,

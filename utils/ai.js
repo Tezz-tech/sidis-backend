@@ -329,4 +329,24 @@ function capText(text, maxChars = 30000) {
   return text.slice(0, maxChars) + '\n[...content truncated to token budget...]';
 }
 
-module.exports = { gemini, capText };
+// ── Bound an AI call's worst-case latency ─────────────────────────────────────
+// _call()'s own failover loop (rotating through every model × key on a
+// rate-limit/transient error) is what makes it resilient, but with few keys
+// configured that same loop can legitimately take 30-90+ seconds before
+// succeeding or giving up — comfortably past both the frontend's 55s abort
+// and Vercel's own function timeout, which kills the request with no clean
+// response at all (the frontend then sees a raw network failure, not
+// whatever error message the route would have sent). Call sites where a slow
+// AI response isn't worth blocking the whole request on — a nice-to-have
+// enhancement, or a chat reply the user is actively waiting on — should wrap
+// the call here so the ROUTE decides how long is too long and fails
+// cleanly, well before the platform decides for it.
+function withTimeout(promise, ms, timeoutMessage = 'AI response timed out') {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+module.exports = { gemini, capText, withTimeout };
