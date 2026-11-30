@@ -20,6 +20,7 @@ const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
 const { extractPdfText, pdfParseAvailable } = require('../utils/pdfExtract');
 const { resolveUploadedFiles } = require('../utils/blobFetch');
 const { DISCIPLINE_MIXED_INSTRUCTION } = require('../utils/disciplinePrompt');
+const { buildPidginInstruction } = require('../utils/pidginPrompt');
 
 // Only Exam Mode and plans that already include it (see the `examMode` flag
 // on each Package.access in models/Package.js). Applied per-route, not to
@@ -583,7 +584,7 @@ router.post('/:id/qa-chat', auth, async (req, res) => {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
 
-    const { message, history, start } = req.body;
+    const { message, history, start, pidgin } = req.body;
     if (!start && (!message || !message.trim())) return res.status(400).json({ error: 'message is required' });
 
     const session = await ExamModeSession.findOne({ _id: req.params.id, userId: req.user.userId });
@@ -599,6 +600,7 @@ router.post('/:id/qa-chat', auth, async (req, res) => {
       ? history.slice(-16).map(h => `${h.role === 'user' ? 'Student' : 'Tutor'}: ${h.content}`).join('\n')
       : '';
     const targetLine = session.targetGrade ? ` This student is aiming for ${session.targetGrade} — question them at the depth that actually requires.` : '';
+    const pidginLine = buildPidginInstruction(pidgin);
 
     // `start` — the Understanding phase opens with the TUTOR asking a
     // question, not the student; the frontend fires this once, silently,
@@ -610,7 +612,7 @@ router.post('/:id/qa-chat', auth, async (req, res) => {
 ${session.combinedText.slice(0, 40000)}
 
 This is the very first message of the session — there is nothing from the student to respond to yet.${targetLine} Open by asking ONE genuinely good question that tests real understanding of an important point in the material (not a trivial recall question). You may add one short, warm sentence before it, but get to the question quickly — don't explain what you're about to do.
-
+${pidginLine}
 Return ONLY valid JSON: { "reply": "...", "readyForExam": false }`
       : `You are an expert exam-prep tutor running a Q&A study session with a student on ${session.subject}, grounded in this material:
 
@@ -623,7 +625,7 @@ Your job: question the student on the material (don't just answer whatever they 
 This is exam prep under real time pressure, not an open-ended study chat — the material can be long and the student doesn't have time to dwell on one idea. Look at "Conversation so far" above: once a topic or question has been asked about ONCE, move ON to a genuinely different part of the material in your NEXT question — never ask about the same topic, concept, or question again in this conversation, even reworded, even if their answer was wrong, even if they only partly answered it, and even if an earlier question of yours never got a direct answer at all (correct a wrong answer briefly if needed, note a skipped one in passing at most, then move on — do NOT circle back to re-ask it later in the conversation). One pass over a topic is enough; breadth matters more than making sure every question got fully resolved. Prioritize covering as much distinct ground from the material as you reasonably can before they move to the timed exam.
 
 Match your length to the moment: most exchanges here should be short and conversational (1-3 sentences) — feedback plus your next question, keep it moving. When they ask you to explain something, say "why", "I don't get it", or ask a genuinely conceptual question, go as deep and thorough as it needs, with full working for any calculation — don't cut a real explanation short just to stay brief, but still follow it with your next question (on a NEW topic) once you're done explaining.
-
+${pidginLine}
 Return ONLY valid JSON: { "reply": "...", "readyForExam": true or false }
 readyForExam should only be true once real understanding has been demonstrated across the conversation — never on the very first message.`;
 

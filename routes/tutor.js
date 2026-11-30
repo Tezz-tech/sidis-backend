@@ -15,6 +15,7 @@ const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
 const { extractPdfText, pdfParseAvailable } = require('../utils/pdfExtract');
 const { resolveUploadedFiles } = require('../utils/blobFetch');
 const { DISCIPLINE_MCQ_INSTRUCTION } = require('../utils/disciplinePrompt');
+const { buildPidginInstruction } = require('../utils/pidginPrompt');
 const mammoth = require('mammoth');
 
 const isDocx = (file) => (file.mimetype || '').includes('word') || /\.docx?$/i.test(file.name || '');
@@ -425,7 +426,7 @@ router.post('/:id/section/:index/chat', auth, async (req, res) => {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
 
-    const { message, history, start } = req.body;
+    const { message, history, start, pidgin } = req.body;
     if (!start && (!message || !message.trim())) return res.status(400).json({ error: 'message is required' });
 
     const session = await TutorSession.findOne({ _id: req.params.id, userId: req.user.userId });
@@ -438,6 +439,7 @@ router.post('/:id/section/:index/chat', auth, async (req, res) => {
     const historyText = Array.isArray(history)
       ? history.slice(-6).map(h => `${h.role === 'user' ? 'Student' : 'Tutor'}: ${h.content}`).join('\n')
       : '';
+    const pidginLine = buildPidginInstruction(pidgin);
 
     const prompt = start
       ? `You are a patient, expert tutor turning information into real understanding with a student on ONE section they just read — not testing recall yet, that comes later. The goal right now is Feynman-style: can they explain it simply, in their own words, and do they understand WHY it works?
@@ -447,7 +449,7 @@ Section: "${section.heading}"
 ${section.explanation}
 
 This is the very first message — nothing from the student to respond to yet. Open by asking ONE genuinely good question that pushes them to explain this section back in their own words or explain WHY it works, not just recite it (not trivial recall — something that checks real understanding). You may add one short, warm sentence before it, but get to the question quickly.
-
+${pidginLine}
 Return ONLY valid JSON: { "reply": "..." }`
       : `You are a patient, expert tutor helping a student understand ONE section of their notes.
 
@@ -460,7 +462,7 @@ Student's new message: "${message.trim()}"
 Respond to their message, drawing only on this section — answer if they asked something, correct them gently if they misunderstood, give feedback if they just answered a question of yours — THEN ask another question yourself so they always have something of yours to answer rather than being left to think of their own. If a calculation is involved, show the full step-by-step working, not just the final answer. No markdown headers.
 
 Match your length to the question: a quick/direct question gets a short, direct answer (1-3 sentences) plus your next question — don't pad it out. When they ask for an explanation, say "explain", "why", "I don't get it", or ask something genuinely conceptual, go as deep and thorough as the topic needs, but still follow it with your next question once you're done.
-
+${pidginLine}
 Return ONLY valid JSON: { "reply": "..." }`;
 
     let reply;
