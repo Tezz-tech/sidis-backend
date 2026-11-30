@@ -317,8 +317,14 @@ router.get('/sid-iq', auth, async (req, res) => {
       : null;
     let userInterests = queryInterests || user.sidIQInterests || [];
     if (queryInterests && JSON.stringify(queryInterests) !== JSON.stringify(user.sidIQInterests || [])) {
+      // A targeted update, not user.save() — save() re-validates the WHOLE
+      // document, which throws for any older account missing a field that
+      // became required after it was created (e.g. phoneNumber, added well
+      // after signup used to allow accounts without one) — completely
+      // unrelated to interests, but it took the whole profile down with a
+      // 500 on every single visit. updateOne only touches this one field.
+      await User.updateOne({ _id: userId }, { $set: { sidIQInterests: queryInterests } });
       user.sidIQInterests = queryInterests;
-      await user.save();
     }
 
     // Recommended quizzes — weak subjects take priority; fall back to interests; then random public

@@ -143,8 +143,9 @@ router.patch('/profile', auth, async (req, res) => {
     const user = await User.findById(req.user.userId);
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    if (fullName?.trim())    user.fullName    = fullName.trim();
-    if (phoneNumber?.trim()) user.phoneNumber = phoneNumber.trim();
+    const update = {};
+    if (fullName?.trim())    update.fullName    = fullName.trim();
+    if (phoneNumber?.trim()) update.phoneNumber = phoneNumber.trim();
 
     if (newPassword) {
       if (!currentPassword)
@@ -154,10 +155,17 @@ router.patch('/profile', auth, async (req, res) => {
         return res.status(400).json({ error: 'Current password is incorrect.' });
       if (newPassword.length < 6)
         return res.status(400).json({ error: 'New password must be at least 6 characters.' });
-      user.password = await bcrypt.hash(newPassword, 10);
+      update.password = await bcrypt.hash(newPassword, 10);
     }
 
-    await user.save();
+    // A targeted update, not user.save() — save() re-validates the WHOLE
+    // document, which throws for any older account missing a field that
+    // became required after it was created (e.g. phoneNumber), unrelated
+    // to the fields actually being changed here.
+    if (Object.keys(update).length) {
+      await User.updateOne({ _id: user._id }, { $set: update });
+      Object.assign(user, update);
+    }
     const { password: _pw, ...safe } = user.toObject();
     res.json({ success: true, user: safe });
   } catch (err) {
@@ -178,9 +186,13 @@ router.post('/forgot-password', async (req, res) => {
     const user = await User.findOne({ email });
     if (user) {
       const rawToken = crypto.randomBytes(32).toString('hex');
-      user.resetPasswordTokenHash = hashResetToken(rawToken);
-      user.resetPasswordExpires   = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-      await user.save();
+      const resetPasswordTokenHash = hashResetToken(rawToken);
+      const resetPasswordExpires   = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+      // Targeted update, not user.save() — see the comment on PATCH /profile
+      // above. Without this, any legacy account missing a since-added
+      // required field (e.g. phoneNumber) silently got NO reset email at
+      // all, since the error here is swallowed by the generic catch below.
+      await User.updateOne({ _id: user._id }, { $set: { resetPasswordTokenHash, resetPasswordExpires } });
 
       const origin = req.headers.origin || process.env.FRONTEND_URL || '';
       const resetLink = `${origin}/reset-password/${rawToken}`;
@@ -229,10 +241,12 @@ router.post('/reset-password', async (req, res) => {
     });
     if (!user) return res.status(400).json({ error: 'This reset link is invalid or has expired. Please request a new one.' });
 
-    user.password = await bcrypt.hash(newPassword, 10);
-    user.resetPasswordTokenHash = null;
-    user.resetPasswordExpires   = null;
-    await user.save();
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    // Targeted update, not user.save() — see the comment on PATCH /profile above.
+    await User.updateOne(
+      { _id: user._id },
+      { $set: { password: hashedPassword, resetPasswordTokenHash: null, resetPasswordExpires: null } }
+    );
 
     res.json({ success: true, message: 'Password updated. You can now log in.' });
   } catch (error) {

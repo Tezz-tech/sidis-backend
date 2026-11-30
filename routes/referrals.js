@@ -17,8 +17,13 @@ router.get('/mine', auth, async (req, res) => {
 
     // Lazy backfill for accounts created before this feature existed.
     if (!user.referralCode) {
-      user.referralCode = await generateUniqueReferralCode(user.fullName);
-      await user.save();
+      const code = await generateUniqueReferralCode(user.fullName);
+      // Targeted update, not user.save() — save() re-validates the WHOLE
+      // document (and this one was loaded with a partial field selection
+      // too), which throws for any older account missing a field that
+      // became required after it was created (e.g. phoneNumber).
+      await User.updateOne({ _id: user._id }, { $set: { referralCode: code } });
+      user.referralCode = code;
     }
 
     const [total, converted] = await Promise.all([
