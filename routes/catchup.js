@@ -88,7 +88,7 @@ router.post('/create', auth, async (req, res) => {
     // and images are actually read, not just whatever text pdf-parse could
     // pull out. Defaults to 'text' so older cached frontend bundles (which
     // never send this field) keep working exactly as before.
-    const extractionMode = req.body?.extractionMode === 'vision' ? 'vision' : 'text';
+    let extractionMode = req.body?.extractionMode === 'vision' ? 'vision' : 'text';
 
     let uploadedFiles = [];
     let combinedText  = '';
@@ -127,7 +127,13 @@ router.post('/create', auth, async (req, res) => {
         }
       }
 
-      if (extractionMode === 'vision' && visionable.length > 0) {
+      // A photo can't be run through pdf-parse — if any attached file is an
+      // image, force vision mode regardless of the toggle (same rule
+      // routes/mausbot.js uses), so a student who just snaps a picture of
+      // their notes doesn't have to know to flip "Has Images" first.
+      const wantsVision = extractionMode === 'vision' || visionable.some(f => (f.mimetype || '').startsWith('image/'));
+      if (wantsVision && visionable.length > 0) {
+        extractionMode  = 'vision';
         visionFiles     = visionable.map(f => ({ data: f.data, mimeType: f.mimetype || 'application/pdf' }));
         pendingDocxText = docxText;
         uploadedFiles = [
@@ -168,7 +174,7 @@ function buildSummaryPrompt(usingVisionFiles, askFor, coveredHeadings, includeMe
       // then combinedText already holds the transcript from batch 0, so this
       // must be re-evaluated per call, never precomputed once up front.
       const materialSection = usingVisionFiles
-        ? `The class material is attached as a PDF file — read all text AND any diagrams, charts, tables, photos, or images it contains.`
+        ? `The class material is attached as file(s) — which may be PDFs or photos — read all text AND any diagrams, charts, tables, or handwriting they contain.`
         : `Class material:\n${combinedText}`;
       return `You are an expert, encouraging tutor giving a student a complete, deep walkthrough of ${subject} material — either to catch up on a class they missed, or to thoroughly understand it before an exam.
 
@@ -502,7 +508,9 @@ ${session.summary?.overview ? `\nSummary already given to the student: ${session
 ${historyText ? `\nConversation so far:\n${historyText}\n` : ''}
 Student's new message: "${message.trim()}"
 
-Respond to their message, drawing only on the material above — answer if they asked something, correct them gently if they misunderstood, give feedback if they just answered a question of yours — THEN ask another question yourself so they always have something of yours to answer rather than being left to think of their own. If a calculation is involved, show the full step-by-step working, not just the final answer. No markdown headers.
+Respond to their message, drawing only on the material above — answer if they asked something, correct them gently if they misunderstood, give feedback if they just answered a question of yours — THEN ask another question yourself so they always have something of yours to answer rather than being left to think of their own. If a calculation is involved, show the full step-by-step working, not just the final answer — lay it out as one short line per step (actual newlines), not a dense run-on paragraph. No markdown headers.
+
+For any mathematical, chemical, or scientific notation (exponents, fractions, roots, subscripts, Greek letters), write it using standard inline LaTeX delimited by single dollar signs, e.g. $x^2$, $H_2O$, $\\frac{a}{b}$ — never as plain-text approximations like "x^2", since this gets rendered as real math for the student.
 
 Match your length to the question: a quick/direct question gets a short, direct answer (1-3 sentences) plus your next question — don't pad it out. When they ask for an explanation, say "explain", "why", "I don't get it", or ask something genuinely conceptual, go as deep and thorough as the topic needs, with full working for any calculation, but still follow it with your next question once you're done.
 

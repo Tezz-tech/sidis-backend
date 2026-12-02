@@ -459,7 +459,9 @@ ${section.explanation}
 ${historyText ? `\nConversation so far:\n${historyText}\n` : ''}
 Student's new message: "${message.trim()}"
 
-Respond to their message, drawing only on this section — answer if they asked something, correct them gently if they misunderstood, give feedback if they just answered a question of yours — THEN ask another question yourself so they always have something of yours to answer rather than being left to think of their own. If a calculation is involved, show the full step-by-step working, not just the final answer. No markdown headers.
+Respond to their message, drawing only on this section — answer if they asked something, correct them gently if they misunderstood, give feedback if they just answered a question of yours — THEN ask another question yourself so they always have something of yours to answer rather than being left to think of their own. If a calculation is involved, show the full step-by-step working, not just the final answer — lay it out as one short line per step (actual newlines), not a dense run-on paragraph. No markdown headers.
+
+For any mathematical, chemical, or scientific notation (exponents, fractions, roots, subscripts, Greek letters), write it using standard inline LaTeX delimited by single dollar signs, e.g. $x^2$, $H_2O$, $\\frac{a}{b}$ — never as plain-text approximations like "x^2", since this gets rendered as real math for the student.
 
 Match your length to the question: a quick/direct question gets a short, direct answer (1-3 sentences) plus your next question — don't pad it out. When they ask for an explanation, say "explain", "why", "I don't get it", or ask something genuinely conceptual, go as deep and thorough as the topic needs, but still follow it with your next question once you're done.
 ${pidginLine}
