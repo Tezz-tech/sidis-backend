@@ -895,12 +895,15 @@ router.get("/dashboard/stats", async (req, res) => {
   try {
     const now       = new Date();
     const thisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const sevenDaysAgoStart = new Date(now);
+    sevenDaysAgoStart.setDate(sevenDaysAgoStart.getDate() - 6);
+    sevenDaysAgoStart.setHours(0, 0, 0, 0);
 
     const [
       totalUsers, totalQuizzes, totalFlashcards, totalQuizResults,
       activeUsers, activeSubscriptions, totalSubscriptions,
       totalRevenueAgg, monthlyRevenueAgg,
-      recentActivities,
+      recentActivities, weeklyActivityAgg,
     ] = await Promise.all([
       User.countDocuments(),
       Quiz.countDocuments(),
@@ -915,7 +918,32 @@ router.get("/dashboard/stats", async (req, res) => {
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]),
       ActivityLog.find().sort({ timestamp: -1 }).limit(10).populate("userId", "fullName").lean(),
+      // Genuine last-7-calendar-days activity count, grouped by actual date —
+      // NOT derived from the `recentActivities` sample above, which is just
+      // the 10 most recent log entries with no date scoping at all (that
+      // sample was previously bucketed by day-of-week on the frontend and
+      // presented as a "weekly trend", which is meaningless: 10 events
+      // globally, however old, telling you nothing about any real week).
+      ActivityLog.aggregate([
+        { $match: { timestamp: { $gte: sevenDaysAgoStart } } },
+        { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$timestamp' } }, count: { $sum: 1 } } },
+      ]),
     ]);
+
+    // Fill in every one of the last 7 calendar days (oldest to newest,
+    // ending today) even if a day had zero activity — a missing day must
+    // show as 0, not just disappear and silently compress the X-axis.
+    const countByDate = new Map(weeklyActivityAgg.map(d => [d._id, d.count]));
+    const weeklyActivityTrend = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - i);
+      const key = d.toISOString().slice(0, 10);
+      weeklyActivityTrend.push({
+        name: d.toLocaleDateString('en-US', { weekday: 'short' }),
+        active: countByDate.get(key) || 0,
+      });
+    }
 
     const scoreAgg = totalQuizResults > 0
       ? await QuizResult.aggregate([{ $group: { _id: null, avg: { $avg: "$score" } } }])
@@ -941,6 +969,7 @@ router.get("/dashboard/stats", async (req, res) => {
         timestamp: a.timestamp,
         details:   a.details,
       })),
+      weeklyActivityTrend,
     });
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch dashboard stats" });

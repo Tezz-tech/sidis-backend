@@ -383,7 +383,7 @@ router.post('/:id/generate-quiz', auth, async (req, res) => {
     const quizQuestions = sanitiseCatchupQuestions(allQuestions).slice(0, QUIZ_MAX_QUESTIONS);
 
     if (quizQuestions.length === 0)
-      return res.status(500).json({ error: 'AI returned no usable questions. Please try again.' });
+      return res.status(500).json({ error: 'Something went wrong generating this quiz. Please try again.' });
 
     const quizTitle = `${session.title} — Catch-Up Quiz`;
     const quiz = await Quiz.create({
@@ -567,7 +567,7 @@ ${session.combinedText.slice(0, 40000)}`;
       .filter(c => c.question && c.answer);
 
     if (cards.length === 0)
-      return res.status(500).json({ error: 'AI returned no usable flashcards. Please try again.' });
+      return res.status(500).json({ error: 'Something went wrong generating these flashcards. Please try again.' });
 
     const setTitle = `${session.title} — Catch-Up Flashcards`;
     const flashcardSet = await FlashcardSet.create({

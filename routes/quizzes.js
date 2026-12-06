@@ -401,9 +401,9 @@ ${isTopicOnly ? "" : `Text:\n${safeContent}`}
     let raw;
     try { raw = await gemini.generateText(prompt); } catch (aiErr) {
       console.error("Quiz AI error:", aiErr.message);
-      return res.status(500).json({ error: `AI error: ${aiErr.message}` });
+      return res.status(500).json({ error: "Something went wrong generating this quiz. Please try again." });
     }
-    if (!raw) return res.status(500).json({ error: "AI returned empty response. Try again." });
+    if (!raw) return res.status(500).json({ error: "Something went wrong generating this quiz. Please try again." });
 
     let questions;
     let aiInferredSubject = null;
@@ -469,11 +469,11 @@ ${isTopicOnly ? "" : `Text:\n${safeContent}`}
       }
     } catch (e) {
       console.error("JSON parse error:", e.message);
-      return res.status(500).json({ error: "AI response was malformed. Try again." });
+      return res.status(500).json({ error: "Something went wrong generating this quiz. Please try again." });
     }
 
     if (questions.length === 0) {
-      return res.status(500).json({ error: "No valid questions generated." });
+      return res.status(500).json({ error: "Something went wrong generating this quiz. Please try again." });
     }
 
     // Use AI-inferred subject when user left the field blank or set it to "General"
@@ -586,7 +586,7 @@ Return a JSON array with one explanation per question (in the same order):
       if (!Array.isArray(explanations)) throw new Error("Not array");
     } catch (aiErr) {
       console.error("Generate explanations AI error:", aiErr.message);
-      return res.status(500).json({ error: "AI returned invalid explanations" });
+      return res.status(500).json({ error: "Something went wrong generating these explanations. Please try again." });
     }
 
     let idx = 0;
@@ -697,11 +697,11 @@ Return ONLY valid JSON:
       parsed = await gemini.generateJSON(prompt, { maxOutputTokens: 512, temperature: 0.7 });
     } catch (aiErr) {
       console.error("Tutor practice AI error:", aiErr.message);
-      return res.status(500).json({ error: `AI failed to generate a practice question: ${aiErr.message}` });
+      return res.status(500).json({ error: "Something went wrong generating that practice question. Please try again." });
     }
 
     if (!parsed.question || !Array.isArray(parsed.options) || parsed.options.length < 2) {
-      return res.status(500).json({ error: "AI returned an invalid practice question" });
+      return res.status(500).json({ error: "Something went wrong generating that practice question. Please try again." });
     }
 
     res.json({

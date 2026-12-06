@@ -218,7 +218,7 @@ async function generateExamQuiz(session) {
     .filter(q => q.question && (q.modelAnswer || (q.options.length === 4 && q.correctAnswer !== null)))
     .slice(0, MAX_EXAM_QUESTIONS);
 
-  if (questions.length === 0) throw new Error('AI returned no usable exam questions.');
+  if (questions.length === 0) throw new Error('Something went wrong generating this exam. Please try again.');
 
   const quizTitle = `${session.title} — Exam`;
   return Quiz.create({

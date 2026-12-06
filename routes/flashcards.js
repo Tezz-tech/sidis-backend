@@ -326,7 +326,7 @@ Return ONLY a valid JSON array, no markdown:
       cards = Array.isArray(parsed) ? parsed : parsed?.cards || parsed?.flashcards || [];
     } catch (aiErr) {
       console.error("Add cards AI error:", aiErr.message);
-      return res.status(500).json({ error: `AI failed to generate more cards: ${aiErr.message}` });
+      return res.status(500).json({ error: 'Something went wrong generating more cards. Please try again.' });
     }
 
     cards = cards
@@ -335,7 +335,7 @@ Return ONLY a valid JSON array, no markdown:
       .slice(0, targetCount);
 
     if (cards.length === 0)
-      return res.status(500).json({ error: "AI could not generate further distinct cards. Please try again." });
+      return res.status(500).json({ error: "Something went wrong generating more cards. Please try again." });
 
     set.cards.push(...cards.map(c => ({ question: c.question, answer: c.answer, masteryLevel: 0, topic: c.topic })));
     await set.save();

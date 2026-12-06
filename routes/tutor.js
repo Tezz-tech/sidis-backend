@@ -226,11 +226,11 @@ RULES:
     } catch (aiErr) {
       console.error('[tutor] sections AI error:', aiErr.message);
       if (allSections.length === 0)
-        return res.status(500).json({ error: `AI failed to break down this note: ${aiErr.message}` });
+        return res.status(500).json({ error: 'Something went wrong reading this note. Please try again.' });
     }
 
     if (allSections.length === 0)
-      return res.status(500).json({ error: 'AI returned no usable sections — try again.' });
+      return res.status(500).json({ error: 'Something went wrong reading this note. Please try again.' });
 
     const session = await TutorSession.create({
       userId:   req.user.userId,
@@ -498,9 +498,10 @@ RULES:
 - Each question has exactly 4 options (A, B, C, D), one correct answer, plausible distractors
 - correctAnswer is the 0-based index of the correct option
 - Test ONLY this section's content, not the wider note
+- CRITICAL for accuracy: for every numeric/calculation question, use "workingScratchpad" to verify the answer twice before settling on the 4 options — make sure exactly one option matches your verified answer exactly, and "explanation" must be derived strictly from that verified working.
 
 Return ONLY valid JSON:
-{ "questions": [ { "question": "...", "options": ["A","B","C","D"], "correctAnswer": 0, "explanation": "..." } ] }
+{ "questions": [ { "question": "...", "options": ["A","B","C","D"], "correctAnswer": 0, "explanation": "...", "workingScratchpad": "for numeric/calculation questions only: work the answer out step by step here AND recompute it once more to confirm — never shown to the student" } ] }
 Write up to ${askFor} questions — but only if the section genuinely supports that many distinct questions.`;
 }
 
@@ -540,7 +541,7 @@ router.post('/:id/section/:index/quiz', auth, async (req, res) => {
         topic:         section.heading,
       }));
     if (questions.length === 0)
-      return res.status(500).json({ error: 'AI returned no usable questions. Please try again.' });
+      return res.status(500).json({ error: 'Something went wrong generating this quiz. Please try again.' });
 
     const quiz = await Quiz.create({
       userId:         req.user.userId,
@@ -601,7 +602,7 @@ Return ONLY a valid JSON array, no markdown:
       .map(c => ({ question: (c.question || '').trim(), answer: (c.answer || '').trim() }))
       .filter(c => c.question && c.answer);
     if (cards.length === 0)
-      return res.status(500).json({ error: 'AI returned no usable flashcards. Please try again.' });
+      return res.status(500).json({ error: 'Something went wrong generating these flashcards. Please try again.' });
 
     const flashcardSet = await FlashcardSet.create({
       userId:  req.user.userId,

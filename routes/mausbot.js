@@ -283,6 +283,7 @@ Solve it fully and rigorously:
 - Show every step of your working clearly, in order — never skip steps or jump straight to the answer.
 - Use LaTeX math notation for any mathematical expression: wrap inline math in single dollar signs (e.g. $x^2 + 3x - 4 = 0$) and larger/display equations in double dollar signs (e.g. $$\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$$).
 - If the question has multiple parts (a, b, c...), solve each part separately under its own "## Part (a)" style sub-heading.
+- CRITICAL for accuracy: before writing "## Final Answer", independently recompute each final result a second time (substitute it back into the original equation/condition, or redo the calculation a different way) to confirm it actually checks out. If the second pass disagrees with the first, find the error and redo the working until both agree — never present a result you haven't actually verified this way.
 - End with a clearly labeled "## Final Answer" section stating the final result(s) plainly.
 
 Write ONLY the worked solution itself (plain text, "## Sub-heading" on its own line for parts/sections) — no preamble, no "Here is the solution".`;
@@ -320,9 +321,10 @@ Generate 4 multiple-choice questions that check genuine understanding of THIS co
 RULES:
 - Each question has exactly 4 options (A, B, C, D), one correct answer, plausible distractors.
 - correctAnswer is the 0-based index of the correct option.
+- CRITICAL for accuracy: for every numeric/calculation question, use "workingScratchpad" to verify the answer twice before settling on the 4 options — make sure exactly one option matches your verified answer exactly.
 
 Return ONLY valid JSON:
-{ "questions": [ { "question": "...", "options": ["A","B","C","D"], "correctAnswer": 0, "explanation": "..." } ] }`;
+{ "questions": [ { "question": "...", "options": ["A","B","C","D"], "correctAnswer": 0, "explanation": "...", "workingScratchpad": "for numeric/calculation questions only: work the answer out step by step here AND recompute it once more to confirm — never shown to the student" } ] }`;
 }
 
 // ── POST /api/mausbot/:id/chapter/:index/generate ───────────────────────────

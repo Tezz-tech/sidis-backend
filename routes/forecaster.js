@@ -301,7 +301,7 @@ Write up to ${askFor} questions — but only if the material and the allowed top
     }
 
     if (allQuestions.length === 0)
-      return res.status(500).json({ error: 'AI returned no usable questions.' });
+      return res.status(500).json({ error: 'Something went wrong generating these questions. Please try again.' });
 
     const mcq   = allQuestions.filter(q => q.type === 'mcq');
     const essay = allQuestions.filter(q => q.type === 'essay');
