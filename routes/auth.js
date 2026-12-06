@@ -8,7 +8,10 @@ const Subscription = require('../models/Subscription');
 const Referral = require('../models/Referral');
 const auth = require('../middlewares/auth');
 const sendEmail = require('../utils/email');
+const { sendOtp, verifyOtp } = require('../utils/sms');
 const { generateUniqueReferralCode } = require('../utils/referral');
+
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 
 function hashResetToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -53,6 +56,22 @@ router.post('/signup', async (req, res) => {
 
     await user.save();
 
+    // Best-effort first OTP — soft-gated, so a failed send (e.g. SMS not
+    // configured, bad number) never blocks signup itself; the user can
+    // always retry from the verification prompt or their profile. Awaited
+    // (not fire-and-forget) because this runs on Vercel serverless, where
+    // work started after the response is sent isn't guaranteed to finish.
+    let phoneVerificationSent = false;
+    try {
+      const otpResult = await sendOtp(user.phoneNumber);
+      if (otpResult.sent) {
+        await User.updateOne({ _id: user._id }, { $set: { phoneOtpPinId: otpResult.pinId, phoneOtpSentAt: new Date() } });
+        phoneVerificationSent = true;
+      }
+    } catch (e) {
+      console.error('[signup] initial OTP send error:', e.message);
+    }
+
     // Referral only ever "counts" once the referred user actually pays —
     // this record starts 'pending' and is flipped to 'converted' from
     // routes/payments.js when that first payment verifies.
@@ -69,11 +88,13 @@ router.post('/signup', async (req, res) => {
 
     res.status(201).json({
       token,
+      phoneVerificationSent,
       user: {
         id: user._id,
         fullName,
         email,
-        phoneNumber
+        phoneNumber,
+        phoneVerified: false,
       }
     });
   } catch (error) {
@@ -102,14 +123,15 @@ router.post('/login', async (req, res) => {
     // Generate token
     const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, { expiresIn: '7d' });
     
-    res.json({ 
-      token, 
-      user: { 
-        id: user._id, 
-        fullName: user.fullName, 
+    res.json({
+      token,
+      user: {
+        id: user._id,
+        fullName: user.fullName,
         email,
-        phoneNumber: user.phoneNumber 
-      } 
+        phoneNumber: user.phoneNumber,
+        phoneVerified: user.phoneVerified,
+      }
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -145,7 +167,15 @@ router.patch('/profile', auth, async (req, res) => {
 
     const update = {};
     if (fullName?.trim())    update.fullName    = fullName.trim();
-    if (phoneNumber?.trim()) update.phoneNumber = phoneNumber.trim();
+    if (phoneNumber?.trim() && phoneNumber.trim() !== user.phoneNumber) {
+      // A changed number was never verified under this account — clear the
+      // badge and any pending OTP so a stale pinId can't verify a number
+      // Termii never actually texted.
+      update.phoneNumber    = phoneNumber.trim();
+      update.phoneVerified  = false;
+      update.phoneOtpPinId  = null;
+      update.phoneOtpSentAt = null;
+    }
 
     if (newPassword) {
       if (!currentPassword)
@@ -168,6 +198,52 @@ router.patch('/profile', auth, async (req, res) => {
     }
     const { password: _pw, ...safe } = user.toObject();
     res.json({ success: true, user: safe });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── POST /api/auth/phone/send-otp ─────────────────────────────────────────────
+// Always sends to the CALLER's own stored phoneNumber — never a number
+// passed in the body — so this can't be used to anonymously SMS-bomb or
+// drain SMS credit against arbitrary numbers.
+router.post('/phone/send-otp', auth, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.userId);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (user.phoneVerified) return res.json({ success: true, alreadyVerified: true });
+
+    if (user.phoneOtpSentAt && Date.now() - user.phoneOtpSentAt.getTime() < OTP_RESEND_COOLDOWN_MS) {
+      const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (Date.now() - user.phoneOtpSentAt.getTime())) / 1000);
+      return res.status(429).json({ error: `Please wait ${waitSec}s before requesting another code.` });
+    }
+
+    const result = await sendOtp(user.phoneNumber);
+    if (!result.sent) return res.status(502).json({ error: result.error || 'Failed to send verification code.' });
+
+    await User.updateOne({ _id: user._id }, { $set: { phoneOtpPinId: result.pinId, phoneOtpSentAt: new Date() } });
+    res.json({ success: true, message: `Code sent to ${user.phoneNumber}.` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── POST /api/auth/phone/verify-otp ───────────────────────────────────────────
+router.post('/phone/verify-otp', auth, async (req, res) => {
+  try {
+    const { code } = req.body;
+    if (!code) return res.status(400).json({ error: 'Code is required.' });
+
+    const user = await User.findById(req.user.userId);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (user.phoneVerified) return res.json({ success: true, alreadyVerified: true });
+    if (!user.phoneOtpPinId) return res.status(400).json({ error: 'Request a code first.' });
+
+    const result = await verifyOtp(user.phoneOtpPinId, code);
+    if (!result.verified) return res.status(400).json({ error: result.error || 'That code is invalid or has expired.' });
+
+    await User.updateOne({ _id: user._id }, { $set: { phoneVerified: true, phoneOtpPinId: null, phoneOtpSentAt: null } });
+    res.json({ success: true, phoneVerified: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

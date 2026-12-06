@@ -8,6 +8,15 @@ const userSchema = new mongoose.Schema({
   isAdmin:    { type: Boolean, default: false },
   createdAt:  { type: Date,   default: Date.now },
 
+  // ── Phone OTP verification ─────────────────────────────
+  // Termii generates/tracks the actual OTP — we only ever hold its pinId
+  // (a handle, not a secret) plus a timestamp for the resend cooldown. Reset
+  // to false whenever phoneNumber changes (see PATCH /auth/profile) so a
+  // stale verification never silently carries over to a new number.
+  phoneVerified:   { type: Boolean, default: false },
+  phoneOtpPinId:   { type: String,  default: null },
+  phoneOtpSentAt:  { type: Date,    default: null },
+
   // ── Password reset ────────────────────────────────────
   // Only the SHA-256 hash of the reset token is stored — never the raw
   // token — so a database leak alone can't be used to reset anyone's
