@@ -33,26 +33,37 @@ function escapeRegex(str) {
 }
 
 // Shared by the dashboard's "Weekly Activity Trend" and each user's own
-// weekly breakdown — one real point per actual calendar day, oldest to
+// activity breakdown — one real point per actual calendar day, oldest to
 // newest ending today, zero-filled for quiet days (never just omitted,
-// which would silently compress the X-axis and misrepresent the week).
-function startOfSevenDaysAgo(now) {
+// which would silently compress the X-axis and misrepresent the range).
+// `days` defaults to 7 (weekly) but the per-user route also accepts 14
+// (bi-weekly) and 30 (monthly) via a ?days= query param.
+function startOfDaysAgo(now, days = 7) {
   const d = new Date(now);
-  d.setDate(d.getDate() - 6);
+  d.setDate(d.getDate() - (days - 1));
   d.setHours(0, 0, 0, 0);
   return d;
 }
-function buildWeeklyTrend(dateCountPairs, now) {
+function buildTrend(dateCountPairs, now, days = 7) {
   const countByDate = new Map(dateCountPairs.map(d => [d._id, d.count]));
   const trend = [];
-  for (let i = 6; i >= 0; i--) {
+  for (let i = days - 1; i >= 0; i--) {
     const d = new Date(now);
     d.setDate(d.getDate() - i);
     const key = d.toISOString().slice(0, 10);
-    trend.push({ name: d.toLocaleDateString('en-US', { weekday: 'short' }), active: countByDate.get(key) || 0 });
+    // Past ~16 points a weekday-only label gets ambiguous (two Mondays
+    // look identical), so longer ranges get "Jan 5" style labels instead.
+    const name = days > 16
+      ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+      : d.toLocaleDateString('en-US', { weekday: 'short' });
+    trend.push({ name, active: countByDate.get(key) || 0 });
   }
   return trend;
 }
+// Back-compat aliases for the dashboard's fixed 7-day trend.
+function startOfSevenDaysAgo(now) { return startOfDaysAgo(now, 7); }
+function buildWeeklyTrend(dateCountPairs, now) { return buildTrend(dateCountPairs, now, 7); }
+const ALLOWED_TREND_RANGES = [7, 14, 30];
 const { gemini, capText } = require("../utils/ai");
 
 // ==================== ADMIN LOGIN ====================
@@ -182,15 +193,19 @@ router.get("/users/:userId", async (req, res) => {
     const user = await User.findById(req.params.userId).select("-password");
     if (!user) return res.status(404).json({ error: "User not found" });
 
+    const trendDays = ALLOWED_TREND_RANGES.includes(parseInt(req.query.days))
+      ? parseInt(req.query.days)
+      : 7;
+
     const now = new Date();
-    const [quizzes, quizResults, flashcards, activities, subscriptions, weeklyActivityAgg] = await Promise.all([
+    const [quizzes, quizResults, flashcards, activities, subscriptions, trendAgg] = await Promise.all([
       Quiz.find({ userId: user._id }).lean(),
       QuizResult.find({ userId: user._id }).lean(),
       FlashcardSet.find({ userId: user._id }).lean(),
       ActivityLog.find({ userId: user._id }).sort({ timestamp: -1 }).limit(50).lean(),
       Subscription.find({ userId: user._id }).sort({ createdAt: -1 }).lean(),
       ActivityLog.aggregate([
-        { $match: { userId: user._id, timestamp: { $gte: startOfSevenDaysAgo(now) } } },
+        { $match: { userId: user._id, timestamp: { $gte: startOfDaysAgo(now, trendDays) } } },
         { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$timestamp' } }, count: { $sum: 1 } } },
       ]),
     ]);
@@ -203,7 +218,8 @@ router.get("/users/:userId", async (req, res) => {
       flashcardsCreated: flashcards.length,
       subscriptions,
       recentActivities: activities,
-      weeklyActivityTrend: buildWeeklyTrend(weeklyActivityAgg, now),
+      weeklyActivityTrend: buildTrend(trendAgg, now, trendDays),
+      trendRangeDays: trendDays,
       quizzes: quizzes.map(q => ({
         id: q._id, title: q.title, subject: q.subject,
         numQuestions: q.numQuestions, createdAt: q.createdAt,
