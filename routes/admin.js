@@ -31,6 +31,28 @@ require("dotenv").config();
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+// Shared by the dashboard's "Weekly Activity Trend" and each user's own
+// weekly breakdown — one real point per actual calendar day, oldest to
+// newest ending today, zero-filled for quiet days (never just omitted,
+// which would silently compress the X-axis and misrepresent the week).
+function startOfSevenDaysAgo(now) {
+  const d = new Date(now);
+  d.setDate(d.getDate() - 6);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+function buildWeeklyTrend(dateCountPairs, now) {
+  const countByDate = new Map(dateCountPairs.map(d => [d._id, d.count]));
+  const trend = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    trend.push({ name: d.toLocaleDateString('en-US', { weekday: 'short' }), active: countByDate.get(key) || 0 });
+  }
+  return trend;
+}
 const { gemini, capText } = require("../utils/ai");
 
 // ==================== ADMIN LOGIN ====================
@@ -160,12 +182,17 @@ router.get("/users/:userId", async (req, res) => {
     const user = await User.findById(req.params.userId).select("-password");
     if (!user) return res.status(404).json({ error: "User not found" });
 
-    const [quizzes, quizResults, flashcards, activities, subscriptions] = await Promise.all([
+    const now = new Date();
+    const [quizzes, quizResults, flashcards, activities, subscriptions, weeklyActivityAgg] = await Promise.all([
       Quiz.find({ userId: user._id }).lean(),
       QuizResult.find({ userId: user._id }).lean(),
       FlashcardSet.find({ userId: user._id }).lean(),
       ActivityLog.find({ userId: user._id }).sort({ timestamp: -1 }).limit(50).lean(),
       Subscription.find({ userId: user._id }).sort({ createdAt: -1 }).lean(),
+      ActivityLog.aggregate([
+        { $match: { userId: user._id, timestamp: { $gte: startOfSevenDaysAgo(now) } } },
+        { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$timestamp' } }, count: { $sum: 1 } } },
+      ]),
     ]);
 
     res.json({
@@ -176,6 +203,7 @@ router.get("/users/:userId", async (req, res) => {
       flashcardsCreated: flashcards.length,
       subscriptions,
       recentActivities: activities,
+      weeklyActivityTrend: buildWeeklyTrend(weeklyActivityAgg, now),
       quizzes: quizzes.map(q => ({
         id: q._id, title: q.title, subject: q.subject,
         numQuestions: q.numQuestions, createdAt: q.createdAt,
@@ -895,9 +923,7 @@ router.get("/dashboard/stats", async (req, res) => {
   try {
     const now       = new Date();
     const thisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const sevenDaysAgoStart = new Date(now);
-    sevenDaysAgoStart.setDate(sevenDaysAgoStart.getDate() - 6);
-    sevenDaysAgoStart.setHours(0, 0, 0, 0);
+    const sevenDaysAgoStart = startOfSevenDaysAgo(now);
 
     const [
       totalUsers, totalQuizzes, totalFlashcards, totalQuizResults,
@@ -930,20 +956,7 @@ router.get("/dashboard/stats", async (req, res) => {
       ]),
     ]);
 
-    // Fill in every one of the last 7 calendar days (oldest to newest,
-    // ending today) even if a day had zero activity — a missing day must
-    // show as 0, not just disappear and silently compress the X-axis.
-    const countByDate = new Map(weeklyActivityAgg.map(d => [d._id, d.count]));
-    const weeklyActivityTrend = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now);
-      d.setDate(d.getDate() - i);
-      const key = d.toISOString().slice(0, 10);
-      weeklyActivityTrend.push({
-        name: d.toLocaleDateString('en-US', { weekday: 'short' }),
-        active: countByDate.get(key) || 0,
-      });
-    }
+    const weeklyActivityTrend = buildWeeklyTrend(weeklyActivityAgg, now);
 
     const scoreAgg = totalQuizResults > 0
       ? await QuizResult.aggregate([{ $group: { _id: null, avg: { $avg: "$score" } } }])
@@ -973,6 +986,35 @@ router.get("/dashboard/stats", async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch dashboard stats" });
+  }
+});
+
+/* Most active users over a trailing window (default last 7 days) — powers
+   the "Most Active Users" leaderboard on the Users tab. A separate path
+   rather than a /users sub-route on purpose: /users/:userId is a greedy
+   dynamic segment registered earlier, so a literal /users/most-active would
+   never be reached — Express matches routes in registration order. */
+router.get("/analytics/most-active-users", async (req, res) => {
+  try {
+    const days = Math.min(Math.max(parseInt(req.query.days) || 7, 1), 90);
+    const windowStart = new Date();
+    windowStart.setDate(windowStart.getDate() - (days - 1));
+    windowStart.setHours(0, 0, 0, 0);
+
+    const leaders = await ActivityLog.aggregate([
+      { $match: { timestamp: { $gte: windowStart } } },
+      { $group: { _id: "$userId", count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+      { $limit: 10 },
+      { $lookup: { from: "users", localField: "_id", foreignField: "_id", as: "user" } },
+      { $unwind: "$user" },
+      { $project: { _id: 0, userId: "$_id", count: 1, fullName: "$user.fullName", email: "$user.email" } },
+    ]);
+
+    res.json({ success: true, days, leaders });
+  } catch (err) {
+    console.error("Most active users error:", err);
+    res.status(500).json({ error: "Failed to fetch most active users" });
   }
 });
 
