@@ -1039,7 +1039,13 @@ router.get("/public/:id", async (req, res) => {
 
 router.get("/quiz-results/:quizId", auth, async (req, res) => {
   try {
-    const result = await QuizResult.findOne({ quizId: req.params.quizId, userId: req.user.userId });
+    // Each attempt saves a new QuizResult document rather than overwriting
+    // the last one (see POST /quiz-results above), so a quiz retaken more
+    // than once has several of these per user — without a sort, Mongo can
+    // hand back any of them (in practice, often the oldest), which is why
+    // the detail page could show a stale/wrong-looking attempt after a
+    // fresh, correct run. Sorting by createdAt always surfaces the latest.
+    const result = await QuizResult.findOne({ quizId: req.params.quizId, userId: req.user.userId }).sort({ createdAt: -1 });
     if (!result) return res.json({ success: true, result: null });
     res.json({ success: true, result });
   } catch (e) {
