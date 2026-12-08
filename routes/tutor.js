@@ -145,8 +145,16 @@ router.post('/create', auth, async (req, res) => {
     // takes to cover EVERY point, even 30-60+. MAX_SECTIONS exists only as a
     // sane outer bound against a pathological/runaway response, not a target.
     const MAX_SECTIONS   = 60;
-    const BATCH_SIZE     = 10;
-    const MAX_BATCHES    = 7; // 7 x 10 = 70, comfortably covers MAX_SECTIONS
+    // Smaller batches = less output to generate per call, which matters
+    // more than it sounds: a dense, large source document (e.g. a 90-page
+    // PDF) pushes a 10-section batch close to/over maxOutputTokens, which
+    // cuts the model off mid-JSON and makes the whole batch unparseable —
+    // confirmed in production logs ("Non-JSON output could not be
+    // parsed") alongside the batch simply taking too long. 10 smaller
+    // batches of 6 cover the same MAX_SECTIONS ceiling while keeping each
+    // individual call quick and comfortably inside its output budget.
+    const BATCH_SIZE     = 6;
+    const MAX_BATCHES    = 10; // 10 x 6 = 60 = MAX_SECTIONS
 
     function buildSectionsPrompt(usingVisionFiles, askFor, coveredHeadings, includeMeta) {
       const materialSection = usingVisionFiles
@@ -195,7 +203,7 @@ RULES:
     let coveredHeadings = [];
     // Each batch is one full Gemini round-trip (with its own key/model
     // failover, which alone can take 30-90s — see utils/ai.js), and
-    // MAX_BATCHES allows up to 7 of them back-to-back for long documents.
+    // MAX_BATCHES allows up to 10 of them back-to-back for long documents.
     // Left unbounded, a large PDF can run this loop past the frontend's
     // 55s abort / Vercel's function timeout, which kills the connection
     // with no CORS headers at all (the browser then misreports it as a
@@ -203,8 +211,8 @@ RULES:
     // for more batches once the loop's own time budget is spent — same
     // "fail/stop clean, well before the platform decides for you" rule
     // forecaster.js and exammode.js already follow for their AI calls.
-    const PER_BATCH_TIMEOUT_MS = 20000;
-    const SECTIONS_TIME_BUDGET_MS = 28000;
+    const PER_BATCH_TIMEOUT_MS = 25000;
+    const SECTIONS_TIME_BUDGET_MS = 25000;
     const sectionsStartedAt = Date.now();
     try {
       for (let batch = 0; batch < MAX_BATCHES && allSections.length < MAX_SECTIONS; batch++) {
