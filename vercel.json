@@ -9,7 +9,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 60,
-      "includeFiles": "node_modules/pdfkit/js/**"
+      "includeFiles": "node_modules/{pdfkit/js,pdf-parse/lib}/**"
     }
   },
   "crons": [
