@@ -23,6 +23,10 @@ const AccessSchema = new mongoose.Schema({
   sidIQMonthlyLimit:   { type: Number,  default: 0 },
   adFree:              { type: Boolean, default: false },
   tutorChatDailyLimit: { type: Number,  default: 15 },
+  // Shared LIFETIME trial pool (not monthly) across Study Planner, Study
+  // Catch-Up, Exam Mode, Question Forecaster, Study Journey, and Sidis IQ —
+  // only meaningful on the free package, same as the other numeric limits.
+  premiumTrialLimit:   { type: Number,  default: 5 },
 }, { _id: false });
 
 const PackageSchema = new mongoose.Schema({

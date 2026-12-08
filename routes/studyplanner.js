@@ -11,6 +11,7 @@ const { gemini, capText } = require('../utils/ai');
 const { extractPdfText, pdfParseAvailable } = require('../utils/pdfExtract');
 const { resolveUploadedFiles } = require('../utils/blobFetch');
 const { DISCIPLINE_MCQ_INSTRUCTION } = require('../utils/disciplinePrompt');
+const { checkAndConsumePremiumTrial } = require('../utils/subscription');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -164,6 +165,9 @@ router.post('/create', auth, async (req, res) => {
       return res.status(400).json({ error: 'At least one subject is required' });
     if (new Date(examDate) <= new Date())
       return res.status(400).json({ error: 'Exam date must be in the future' });
+
+    const trial = await checkAndConsumePremiumTrial(req.user.userId, 'studyPlanner');
+    if (!trial.allowed) return res.status(403).json({ error: trial.message, code: 'trial_limit_reached', ...trial });
 
     const plan = await StudyPlan.create({
       userId:          req.user.userId,

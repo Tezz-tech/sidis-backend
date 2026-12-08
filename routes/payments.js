@@ -9,7 +9,7 @@ const User         = require('../models/User');
 const Quiz         = require('../models/Quiz');
 const Referral     = require('../models/Referral');
 const DiscountCode = require('../models/DiscountCode');
-const { getPlanFeatures, getPlanName, getEffectiveSubscription, getPackageByKey, getAllActivePackages, grantBonusAccessDays } = require('../utils/subscription');
+const { getPlanFeatures, getPlanName, getEffectiveSubscription, getPackageByKey, getAllActivePackages, grantBonusAccessDays, getPremiumTrialStatus, checkAndConsumePremiumTrial } = require('../utils/subscription');
 const MAX_GROUP_MEMBERS = 2;
 
 const PAYSTACK_SECRET = process.env.PAYSTACK_SECRET_KEY;
@@ -216,6 +216,8 @@ router.get('/my-features', auth, async (req, res) => {
       createdAt:      { $gte: monthStart },
     });
 
+    const premiumTrial = await getPremiumTrialStatus(req.user.userId, features);
+
     // Group plan context — either the caller owns the group plan, or they
     // joined someone else's as an invited member.
     let isGroupOwner = false, groupSeats = null, isGroupMember = false, groupOwnerName = null;
@@ -246,7 +248,33 @@ router.get('/my-features', auth, async (req, res) => {
       groupSeats,
       isGroupMember,
       groupOwnerName,
+      premiumTrial,
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── POST /api/payments/consume-tool-trial ──────────────────────────────────────
+// Spends one shared premium-tool trial credit. Only for tools whose own
+// data endpoint is shared with other, already-free call sites elsewhere in
+// the app (Study Journey's /gamification/study-journey is also hit by
+// StudyPlanner's inline preview; Sidis IQ's /dashboard/sid-iq is also hit
+// by the Overview dashboard widget) and so can't be gated directly without
+// over-charging those unrelated callers — the dedicated page calls this
+// once, before fetching its real content. The other four trial tools are
+// already enforced at their own real action route and don't use this.
+const CONSUMABLE_VIA_ENDPOINT = ['studyJourney', 'sidIQ'];
+
+router.post('/consume-tool-trial', auth, async (req, res) => {
+  try {
+    const { tool } = req.body;
+    if (!CONSUMABLE_VIA_ENDPOINT.includes(tool))
+      return res.status(400).json({ error: 'Unknown or unsupported tool' });
+
+    const result = await checkAndConsumePremiumTrial(req.user.userId, tool);
+    if (!result.allowed) return res.status(403).json({ error: result.message, code: 'trial_limit_reached', ...result });
+    res.json({ success: true, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

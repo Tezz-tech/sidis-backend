@@ -6,8 +6,11 @@
 // Free vs paid: uploading material, the walkthrough, and the Q&A chat are
 // open to every account — only the two genuinely costly/premium actions
 // (finding real past questions via live web search, and generating the
-// actual timed exam) are gated behind the Exam Mode plan (see
-// requireExamModeAccess below, and which routes it's actually applied to).
+// actual timed exam) spend a shared premium-tool trial credit when not on
+// a paid plan (see requireExamModeAccess below, and which routes it's
+// actually applied to). Retaking or extending an exam that was already
+// generated for THIS session doesn't spend another credit — that session
+// already paid its way in.
 const express         = require('express');
 const router          = express.Router();
 const auth            = require('../middlewares/auth');
@@ -16,28 +19,26 @@ const Quiz            = require('../models/Quiz');
 const QuizResult       = require('../models/QuizResult');
 const TopicMastery    = require('../models/TopicMastery');
 const { gemini, withTimeout } = require('../utils/ai');
-const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
+const { getUserPlan, getPlanFeatures, checkAndConsumePremiumTrial } = require('../utils/subscription');
 const { extractPdfText, pdfParseAvailable } = require('../utils/pdfExtract');
 const { resolveUploadedFiles } = require('../utils/blobFetch');
 const { DISCIPLINE_MIXED_INSTRUCTION } = require('../utils/disciplinePrompt');
 const { buildPidginInstruction } = require('../utils/pidginPrompt');
 
-// Only Exam Mode and plans that already include it (see the `examMode` flag
-// on each Package.access in models/Package.js). Applied per-route, not to
-// the whole router — see the header comment above. The plain check is used
-// two ways: as Express middleware (generate-exam, retake, add-questions —
-// routes that are ALWAYS gated) and called directly inline inside
+// Exam Mode plan, or a shared premium-tool trial credit (see
+// utils/subscription.js) for everyone else. Applied per-route, not to the
+// whole router — see the header comment above. Used two ways: as Express
+// middleware (generate-exam) and called directly inline inside
 // find-past-questions, where only one of its two sources needs the gate.
 async function checkExamModeAccess(userId) {
   try {
-    const plan     = await getUserPlan(userId);
-    const features = await getPlanFeatures(plan);
-    if (!features.examMode) {
-      return {
-        error:    'plan_required',
-        message:  'Exam Mode is available on the Exam Mode plan and above.',
-        required: 'exam_mode',
-      };
+    const trial = await checkAndConsumePremiumTrial(userId, 'examMode');
+    if (!trial.allowed) {
+      // `error` carries the human-readable message — the frontend's fetch
+      // wrapper surfaces `data.error` as the thrown Error's `.message`, so
+      // putting the code there instead (as this used to) would show the
+      // raw code to the student instead of the actual explanation.
+      return { error: trial.message, code: 'trial_limit_reached', used: trial.used, limit: trial.limit };
     }
     return null;
   } catch (err) {
@@ -699,8 +700,11 @@ router.post('/:id/generate-exam', auth, requireExamModeAccess, async (req, res) 
 // ── POST /api/exammode/:id/retake ─────────────────────────────────────────────
 // Regenerates a fresh exam (new questions from the same material + prior
 // qaSummary) rather than reusing the identical quiz — discourages rote
-// memorization of the specific questions from a failed attempt.
-router.post('/:id/retake', auth, requireExamModeAccess, async (req, res) => {
+// memorization of the specific questions from a failed attempt. Not
+// re-gated by requireExamModeAccess — this session's exam was already
+// unlocked once (by generate-exam), so retaking it doesn't spend another
+// trial credit, same as how Study Planner's session actions work.
+router.post('/:id/retake', auth, async (req, res) => {
   try {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
@@ -735,8 +739,10 @@ router.post('/:id/retake', auth, requireExamModeAccess, async (req, res) => {
 // ── POST /api/exammode/:id/add-questions ───────────────────────────────────────
 // Body: { count }. Appends more AI-generated questions to the session's
 // CURRENT quiz (in progress or just finished) instead of ending the exam at
-// a fixed count — lets the student keep going as long as they want.
-router.post('/:id/add-questions', auth, requireExamModeAccess, async (req, res) => {
+// a fixed count — lets the student keep going as long as they want. Not
+// re-gated by requireExamModeAccess — same "already unlocked this
+// session" reasoning as /retake above.
+router.post('/:id/add-questions', auth, async (req, res) => {
   try {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });

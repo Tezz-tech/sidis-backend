@@ -73,6 +73,13 @@ const userSchema = new mongoose.Schema({
   discounts:    { type: mongoose.Schema.Types.Mixed, default: () => [] },
   spinCount:    { type: Number, default: 0 },
 
+  // ── Premium tool free trial ────────────────────────────
+  // Lifetime count (never reset) of trial uses spent across the 6
+  // fully-paid-locked tools (Study Planner, Study Catch-Up, Exam Mode,
+  // Question Forecaster, Study Journey, Sidis IQ) — see
+  // utils/subscription.js's checkAndConsumePremiumTrial.
+  premiumTrialUsed: { type: Number, default: 0 },
+
   // ── Ads Remover ───────────────────────────────────────
   adsRemovedUntil: { type: Date, default: null },
 

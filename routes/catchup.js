@@ -1,8 +1,11 @@
 // routes/catchup.js — "Study Catch-Up": upload material from a missed class,
 // AI teaches it back (summary), then generates a real Quiz and FlashcardSet
 // from the same material so the student can check their understanding.
-// Free on every plan, throttled by the same shared monthly AI-generation
-// quota used by /quizzes/generate-quiz (see the quota check below).
+// Starting a session spends one of the shared premium-tool trial credits
+// (see /create below) once not on a paid plan; generating a quiz from an
+// already-started session draws from the separate, unrelated shared
+// monthly AI-generation quota (see the quota check below) as a cost
+// backstop, same as /quizzes/generate-quiz.
 const express        = require('express');
 const router         = express.Router();
 const auth           = require('../middlewares/auth');
@@ -10,7 +13,7 @@ const CatchUpSession = require('../models/CatchUpSession');
 const Quiz           = require('../models/Quiz');
 const FlashcardSet   = require('../models/FlashcardSet');
 const { gemini }     = require('../utils/ai');
-const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
+const { getUserPlan, getPlanFeatures, checkAndConsumePremiumTrial } = require('../utils/subscription');
 const { extractPdfText, pdfParseAvailable } = require('../utils/pdfExtract');
 const { resolveUploadedFiles } = require('../utils/blobFetch');
 const { DISCIPLINE_MCQ_INSTRUCTION } = require('../utils/disciplinePrompt');
@@ -76,8 +79,8 @@ router.post('/create', auth, async (req, res) => {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
 
-    const quotaError = await checkAndReportQuota(req.user.userId);
-    if (quotaError) return res.status(403).json(quotaError);
+    const trial = await checkAndConsumePremiumTrial(req.user.userId, 'studyCatchup');
+    if (!trial.allowed) return res.status(403).json({ error: trial.message, code: 'trial_limit_reached', ...trial });
 
     const title   = (req.body?.title   || '').trim();
     const subject = (req.body?.subject || '').trim();

@@ -6,11 +6,12 @@
 // happen before the initial seed runs.
 const Subscription = require('../models/Subscription');
 const Package = require('../models/Package');
+const User = require('../models/User');
 
 const DEFAULT_ACCESS = {
   aiQuizzesPerMonth: 5, unlimitedQuizzes: false, moreTools: false, studyJourney: false,
   examMode: false, studyBuddy: false, forecaster: false, sidIQ: false,
-  sidIQMonthlyLimit: 0, adFree: false, tutorChatDailyLimit: 15,
+  sidIQMonthlyLimit: 0, adFree: false, tutorChatDailyLimit: 15, premiumTrialLimit: 5,
 };
 
 // Paying for ANY plan unlocks EVERYTHING — packages only ever differ by
@@ -25,7 +26,19 @@ const DEFAULT_ACCESS = {
 const FULL_ACCESS = {
   aiQuizzesPerMonth: -1, unlimitedQuizzes: true, moreTools: true, studyJourney: true,
   examMode: true, studyBuddy: true, forecaster: true, sidIQ: true,
-  sidIQMonthlyLimit: -1, adFree: true, tutorChatDailyLimit: -1,
+  sidIQMonthlyLimit: -1, adFree: true, tutorChatDailyLimit: -1, premiumTrialLimit: -1,
+};
+
+// Maps each trial-gated tool to the real paid feature flag that unlocks
+// it — a paying user bypasses the shared trial pool entirely for any of
+// these, exactly as if `premiumTrialLimit` didn't exist.
+const PREMIUM_TRIAL_TOOLS = {
+  studyPlanner: 'moreTools',
+  studyCatchup: 'moreTools',
+  examMode:     'examMode',
+  forecaster:   'forecaster',
+  studyJourney: 'studyJourney',
+  sidIQ:        'sidIQ',
 };
 
 async function getPackageByKey(key) {
@@ -96,6 +109,80 @@ async function getFeatureRequiredPlanMap(featureKeys) {
   const out = {};
   await Promise.all(featureKeys.map(async (k) => { out[k] = await getFeatureRequiredPlanText(k); }));
   return out;
+}
+
+const PREMIUM_TRIAL_TOOL_LABEL =
+  'Study Planner, Study Catch-Up, Exam Mode, Question Forecaster, Study Journey, and Sidis IQ';
+
+/**
+ * Read-only preview of a user's shared premium-tool trial status — no
+ * counter change. `features` is passed in (not refetched) since callers
+ * like GET /my-features already have it.
+ */
+async function getPremiumTrialStatus(userId, features) {
+  const limit = features.premiumTrialLimit;
+  if (limit === -1) return { limit: -1, used: 0, remaining: -1, exhausted: false };
+  const user = await User.findById(userId).select('premiumTrialUsed').lean();
+  const used = user?.premiumTrialUsed || 0;
+  return { limit, used, remaining: Math.max(0, limit - used), exhausted: used >= limit };
+}
+
+/**
+ * Gate + spend for one of the six PREMIUM_TRIAL_TOOLS. If the user's plan
+ * already includes the tool's own feature flag, this is a no-op pass
+ * (never touches the counter). Otherwise atomically checks-and-increments
+ * the shared lifetime counter in one Mongo op (`premiumTrialUsed: { $lt: limit }`
+ * as the filter) so two concurrent requests can't both squeeze through on
+ * the last credit. Call this right before the tool's one costly action —
+ * never speculatively, since every successful call spends a credit.
+ */
+async function checkAndConsumePremiumTrial(userId, tool) {
+  const featureKey = PREMIUM_TRIAL_TOOLS[tool];
+  if (!featureKey) throw new Error(`Unknown premium trial tool: ${tool}`);
+
+  const plan     = await getUserPlan(userId);
+  const features = await getPlanFeatures(plan);
+  if (features[featureKey]) return { allowed: true, isTrial: false };
+
+  const limit = features.premiumTrialLimit;
+  if (limit === -1) return { allowed: true, isTrial: true, used: 0, remaining: -1 };
+
+  // Every account that existed before this field was added has no
+  // premiumTrialUsed key at all yet (Mongoose's schema default only
+  // applies to documents created from now on) — $lt alone would not
+  // match a genuinely missing field, which would wrongly treat every
+  // existing user as already-exhausted on their very first attempt. The
+  // $exists:false arm treats "missing" the same as "0".
+  const updated = await User.findOneAndUpdate(
+    {
+      _id: userId,
+      $or: [
+        { premiumTrialUsed: { $lt: limit } },
+        { premiumTrialUsed: { $exists: false } },
+      ],
+    },
+    { $inc: { premiumTrialUsed: 1 } },
+    { new: true }
+  ).select('premiumTrialUsed').lean();
+
+  if (!updated) {
+    const user = await User.findById(userId).select('premiumTrialUsed').lean();
+    const used = user?.premiumTrialUsed || 0;
+    return {
+      allowed: false,
+      used,
+      limit,
+      remaining: 0,
+      message: `You've used all ${limit} free trials of Sidis' premium tools (${PREMIUM_TRIAL_TOOL_LABEL}). Upgrade to any paid plan for unlimited access.`,
+    };
+  }
+
+  return {
+    allowed:   true,
+    isTrial:   true,
+    used:      updated.premiumTrialUsed,
+    remaining: Math.max(0, limit - updated.premiumTrialUsed),
+  };
 }
 
 /**
@@ -192,4 +279,5 @@ module.exports = {
   getPackageByKey, getAllActivePackages, getAllPackages,
   getEffectiveSubscription, getOwnActiveSubscription, getGroupSubscriptionForMember,
   grantBonusAccessDays,
+  PREMIUM_TRIAL_TOOLS, getPremiumTrialStatus, checkAndConsumePremiumTrial,
 };

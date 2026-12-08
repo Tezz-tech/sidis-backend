@@ -5,19 +5,18 @@ const auth         = require('../middlewares/auth');
 const ExamForecast = require('../models/ExamForecast');
 const Quiz         = require('../models/Quiz');
 const { gemini }   = require('../utils/ai');
-const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
+const { checkAndConsumePremiumTrial } = require('../utils/subscription');
 
-// Middleware: only monthly_group and yearly_group can access the forecaster
+// Middleware: paid plans get the forecaster free; everyone else spends a
+// shared premium-tool trial credit (see utils/subscription.js). Only
+// applied to /analyze (creating a new forecast) — generating a mock exam
+// from, or just listing, a forecast that's already been created doesn't
+// spend another credit.
 async function requireForecasterAccess(req, res, next) {
   try {
-    const plan     = await getUserPlan(req.user.userId);
-    const features = await getPlanFeatures(plan);
-    if (!features.forecaster) {
-      return res.status(403).json({
-        error:    'plan_required',
-        message:  'The Question Forecaster is available on all paid plans except Exam Mode.',
-        required: 'weekly_group',
-      });
+    const trial = await checkAndConsumePremiumTrial(req.user.userId, 'forecaster');
+    if (!trial.allowed) {
+      return res.status(403).json({ error: trial.message, code: 'trial_limit_reached', used: trial.used, limit: trial.limit });
     }
     next();
   } catch (err) {
@@ -229,8 +228,11 @@ const MOCK_EXAM_MAX_BATCHES   = 2; // 2 × 20 = 40 — stays well inside Vercel'
 // ── POST /api/forecaster/:forecastId/generate-mock-exam ──────────────────────
 // Body (all optional): { topics: string[], numQuestions: number }
 // topics defaults to every pattern found during analysis; numQuestions
-// defaults to 20, capped at MOCK_EXAM_MAX_QUESTIONS.
-router.post('/:forecastId/generate-mock-exam', auth, requireForecasterAccess, async (req, res) => {
+// defaults to 20, capped at MOCK_EXAM_MAX_QUESTIONS. Not gated by
+// requireForecasterAccess — this forecast was already created (spending a
+// trial credit, if not on a paid plan) via /analyze, so generating a mock
+// exam from it doesn't spend another.
+router.post('/:forecastId/generate-mock-exam', auth, async (req, res) => {
   try {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
@@ -398,7 +400,9 @@ likelihood = integer 0-100. confidence = exactly "High", "Medium", or "Low".`;
 });
 
 // ── GET /api/forecaster/my-forecasts ─────────────────────────────────────────
-router.get('/my-forecasts', auth, requireForecasterAccess, async (req, res) => {
+// Not gated — listing forecasts you already created (and already spent a
+// trial credit on, if applicable) should never itself cost anything.
+router.get('/my-forecasts', auth, async (req, res) => {
   try {
     const forecasts = await ExamForecast.find({ userId: req.user.userId })
       .select('-combinedText').sort({ createdAt: -1 }).lean();
