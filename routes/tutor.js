@@ -10,7 +10,7 @@ const TutorSession  = require('../models/TutorSession');
 const Quiz          = require('../models/Quiz');
 const QuizResult    = require('../models/QuizResult');
 const FlashcardSet  = require('../models/FlashcardSet');
-const { gemini }    = require('../utils/ai');
+const { gemini, withTimeout } = require('../utils/ai');
 const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
 const { extractPdfText, pdfParseAvailable } = require('../utils/pdfExtract');
 const { resolveUploadedFiles } = require('../utils/blobFetch');
@@ -193,16 +193,30 @@ RULES:
     let allSections = [];
     let overview = '';
     let coveredHeadings = [];
+    // Each batch is one full Gemini round-trip (with its own key/model
+    // failover, which alone can take 30-90s — see utils/ai.js), and
+    // MAX_BATCHES allows up to 7 of them back-to-back for long documents.
+    // Left unbounded, a large PDF can run this loop past the frontend's
+    // 55s abort / Vercel's function timeout, which kills the connection
+    // with no CORS headers at all (the browser then misreports it as a
+    // CORS failure instead of a timeout). Bound each call and stop asking
+    // for more batches once the loop's own time budget is spent — same
+    // "fail/stop clean, well before the platform decides for you" rule
+    // forecaster.js and exammode.js already follow for their AI calls.
+    const PER_BATCH_TIMEOUT_MS = 20000;
+    const SECTIONS_TIME_BUDGET_MS = 28000;
+    const sectionsStartedAt = Date.now();
     try {
       for (let batch = 0; batch < MAX_BATCHES && allSections.length < MAX_SECTIONS; batch++) {
+        if (batch > 0 && Date.now() - sectionsStartedAt > SECTIONS_TIME_BUDGET_MS) break;
         const askFor = Math.min(BATCH_SIZE, MAX_SECTIONS - allSections.length);
         const includeMeta = batch === 0;
         const usingVisionFiles = !!visionFiles && batch === 0;
         const prompt = buildSectionsPrompt(usingVisionFiles, askFor, coveredHeadings, includeMeta);
 
         const parsed = usingVisionFiles
-          ? await gemini.generateJSONFromFiles(prompt, visionFiles, { maxOutputTokens: 8192, temperature: 0.5 })
-          : await gemini.generateJSON(prompt, { maxOutputTokens: 8192, temperature: 0.5 });
+          ? await withTimeout(gemini.generateJSONFromFiles(prompt, visionFiles, { maxOutputTokens: 8192, temperature: 0.5 }), PER_BATCH_TIMEOUT_MS, 'Section generation is taking too long.')
+          : await withTimeout(gemini.generateJSON(prompt, { maxOutputTokens: 8192, temperature: 0.5 }), PER_BATCH_TIMEOUT_MS, 'Section generation is taking too long.');
 
         if (includeMeta) {
           overview = String(parsed.overview || '').trim();
