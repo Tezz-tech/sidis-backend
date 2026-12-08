@@ -179,7 +179,7 @@ Return ONLY valid JSON (no markdown, no extra text):
   "overview": "2-3 sentence plain-language introduction to what this note covers",` : ''}
   "sections": [
     { "heading": "Specific section title that names WHICH dimension of the topic this covers — e.g. 'Types of X', 'Causes of Y', 'How Z Works', not just 'X'", "explanation": "A genuine, thorough teaching explanation (4-8 sentences, longer if explaining a calculation or listing multiple types/factors — cover each one) with a vivid analogy or worked example — as if tutoring someone who's never seen this before. If it involves a calculation, show the full step-by-step working." }
-  ]${includeMeta ? `,
+  ]${includeMeta && usingVisionFiles ? `,
   "transcript": "A thorough, detailed prose transcript of EVERYTHING in the material, start to end — all text content plus a full written description of every diagram, chart, table, or image (what it shows, its labels, what it demonstrates), and the COMPLETE working for every calculation shown. Used later to generate section quizzes/flashcards, so be comprehensive and do not cut it short."` : ''}
 }
 
