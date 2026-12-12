@@ -47,6 +47,10 @@ router.get('/', auth, async (req, res) => {
 
     if (!user) return res.status(404).json({ error: "User not found" });
 
+    // advanceStreak defaults to false here deliberately — this is a passive
+    // dashboard read, not a "quiz just completed" event. See the doc comment
+    // on computeAndSyncUserStats for why advancing the streak here would
+    // break it.
     const {
       quizzesTaken, averageScore, accuracy, hoursPracticed,
       currentStreak, bestStreak, weeklyImprovement,

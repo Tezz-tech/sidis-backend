@@ -29,7 +29,19 @@ function isSameDay(date1, date2) {
 // Computes fresh stats from `results` (must be sorted createdAt desc) against
 // `user`'s current streak fields, persists them, and returns the computed
 // values so the caller can reuse them without re-deriving.
-async function computeAndSyncUserStats(user, results) {
+//
+// `advanceStreak` must be true ONLY when a quiz was just completed right now
+// (the quiz-submission path) — never on a passive read like a dashboard load.
+// Streak advancement compares `lastQuizDate` against *today*, so if it ran on
+// every read, merely opening the dashboard the day after a quiz (before that
+// day's quiz was taken) would increment the streak on its own; `lastQuizDate`
+// only moves forward when a new quiz actually exists, so from the day after
+// that it would always see a >1-day gap and permanently reset to 1 — the
+// streak would never pass day 1 for anyone who doesn't take a quiz at the
+// exact same point every single day. Passive callers get the stored
+// currentStreak/bestStreak back untouched; only the real completion path is
+// allowed to move them.
+async function computeAndSyncUserStats(user, results, { advanceStreak = false } = {}) {
   const quizzesTaken = results.length;
   const totalScore   = results.reduce((sum, r) => sum + (r.score || 0), 0);
   const averageScore = quizzesTaken > 0 ? Math.round(totalScore / quizzesTaken) : 0;
@@ -43,7 +55,7 @@ async function computeAndSyncUserStats(user, results) {
   let bestStreak     = user.bestStreak    || 0;
   const lastQuizDate = user.lastQuizDate  || null;
 
-  if (quizzesTaken > 0) {
+  if (advanceStreak && quizzesTaken > 0) {
     if (lastQuizDate) {
       if (isSameDay(lastQuizDate, today)) {
         // already counted today, streak stays
@@ -86,7 +98,7 @@ async function computeAndSyncUserStats(user, results) {
     lastQuizDate: newLastQuizDate,
   };
 
-  if (currentStreak > 0 && currentStreak % 7 === 0 && currentStreak > lastRewarded) {
+  if (advanceStreak && currentStreak > 0 && currentStreak % 7 === 0 && currentStreak > lastRewarded) {
     const discountCode = `STREAK${currentStreak}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 30);
