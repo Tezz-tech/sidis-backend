@@ -12,10 +12,20 @@ const OutlineItemSchema = new mongoose.Schema({
   reason:  { type: String, default: '' },
 }, { _id: false });
 
+// Cached on first request so revisiting a section (or reloading mid-course)
+// never re-generates it — same one-question-per-section check every time.
+const CheckQuestionSchema = new mongoose.Schema({
+  question:      { type: String, required: true },
+  options:       [{ type: String }],
+  correctAnswer: { type: Number, required: true },
+  explanation:   { type: String, default: '' },
+}, { _id: false });
+
 const SectionSchema = new mongoose.Schema({
-  heading:     { type: String, required: true },
-  explanation: { type: String, default: '' },
-  read:        { type: Boolean, default: false },
+  heading:       { type: String, required: true },
+  explanation:   { type: String, default: '' },
+  read:          { type: Boolean, default: false },
+  checkQuestion: { type: CheckQuestionSchema, default: null },
 }, { _id: true });
 
 const TopicSetSchema = new mongoose.Schema({

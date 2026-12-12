@@ -37,6 +37,14 @@ Design a course outline for teaching this topic from scratch. Break it into a lo
 Return strict JSON: {"title": "<a short course title>", "outline": [{"heading": "<heading>", "include": true, "reason": ""}, ...]}. Order matters — list headings in the order they should be taught. Aim for ${MAX_HEADINGS} headings or fewer. Most headings should have "include": true — only mark "include": false for genuinely optional/advanced material.`;
 }
 
+function checkQuestionPrompt(heading, explanation) {
+  return `Based on this lesson on "${heading}":
+
+${explanation}
+
+Write ONE multiple-choice question that checks whether a student actually understood this specific lesson — not a trivia detail, the core idea. Return strict JSON: {"question": "<question text>", "options": ["<option A>", "<option B>", "<option C>", "<option D>"], "correctAnswer": <0-based index of the correct option>, "explanation": "<one sentence on why that's correct>"}.`;
+}
+
 function sectionsPrompt(topic, researchText, headings) {
   return `Based on this research on "${topic}":
 
@@ -233,6 +241,46 @@ router.patch('/:id/section/:sectionId', auth, async (req, res) => {
   } catch (err) {
     console.error('[topic-set] section update error:', err.message);
     res.status(500).json({ error: 'Could not update this section. Please try again.' });
+  }
+});
+
+// ─── POST /api/topic-set/:id/section/:sectionId/check-question ─────────────
+// Generates (or returns the already-cached) one-question comprehension check
+// for this section.
+router.post('/:id/section/:sectionId/check-question', auth, async (req, res) => {
+  try {
+    const topicSet = await TopicSet.findOne({ _id: req.params.id, userId: req.user.userId });
+    if (!topicSet) return res.status(404).json({ error: 'Topic set not found.' });
+    const section = topicSet.sections.id(req.params.sectionId);
+    if (!section) return res.status(404).json({ error: 'Section not found.' });
+
+    if (section.checkQuestion) {
+      return res.json({ success: true, checkQuestion: section.checkQuestion });
+    }
+
+    const parsed = await withTimeout(
+      gemini.generateJSON(checkQuestionPrompt(section.heading, section.explanation), { maxOutputTokens: 1024, temperature: 0.5 }),
+      15000,
+      'Building a comprehension check is taking longer than usual. Please try again.'
+    );
+    if (
+      typeof parsed?.question !== 'string' || !Array.isArray(parsed.options) || parsed.options.length !== 4 ||
+      typeof parsed.correctAnswer !== 'number' || parsed.correctAnswer < 0 || parsed.correctAnswer > 3
+    ) {
+      return res.status(500).json({ error: 'Could not build a comprehension check for this section. Please try again.' });
+    }
+
+    section.checkQuestion = {
+      question: parsed.question,
+      options: parsed.options,
+      correctAnswer: parsed.correctAnswer,
+      explanation: typeof parsed.explanation === 'string' ? parsed.explanation : '',
+    };
+    await topicSet.save();
+    res.json({ success: true, checkQuestion: section.checkQuestion });
+  } catch (err) {
+    console.error('[topic-set] check-question error:', err.message);
+    res.status(500).json({ error: err.message || 'Could not build a comprehension check for this section. Please try again.' });
   }
 });
 
