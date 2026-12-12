@@ -819,7 +819,7 @@ router.get("/:id", auth, async (req, res) => {
 // ==================== SAVE QUIZ RESULT ====================
 router.post("/quiz-results", auth, async (req, res) => {
   try {
-    const { quizId, score, answers, essayAnswers, timeSpent, timePerQuestion, correctCount, totalCount } = req.body;
+    const { quizId, score, answers, essayAnswers, timeSpent, timePerQuestion, correctCount, totalCount, arcadeGame } = req.body;
 
     const quiz = await Quiz.findById(quizId);
     if (!quiz) return res.status(404).json({ error: "Quiz not found" });
@@ -906,13 +906,16 @@ router.post("/quiz-results", auth, async (req, res) => {
 
     try {
       const ActivityLog = require("../models/ActivityLog");
-      await ActivityLog.create({
-        userId: req.user.userId,
-        action: "quiz_taken",
-        entityType: "quiz",
-        entityId: quiz._id,
-        details: { score, timeSpent, subject: quiz.subject },
-      });
+      // An arcade game (Flash Cube, Boss Battle, Gold Vault, Truth or Toss,
+      // Study Reels) submits through this exact same endpoint a plain quiz
+      // attempt does (see useArcadeQuizGame.js) — tagging which one it was
+      // keeps it out of the plain "quiz_taken" bucket admin reports read,
+      // so arcade usage shows up as its own category instead of silently
+      // inflating the Quizzes count.
+      await ActivityLog.create(arcadeGame
+        ? { userId: req.user.userId, action: "arcade_played", entityType: "arcade", entityId: quiz._id, details: { arcadeGame, score, timeSpent, subject: quiz.subject } }
+        : { userId: req.user.userId, action: "quiz_taken", entityType: "quiz", entityId: quiz._id, details: { score, timeSpent, subject: quiz.subject } }
+      );
     } catch { /* ignore logging errors */ }
 
     res.json({

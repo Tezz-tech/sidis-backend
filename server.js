@@ -48,6 +48,10 @@ let mausbotRoutes = null;
 try { mausbotRoutes = require('./routes/mausbot'); console.log('mausbot routes: loaded'); } catch (e) { console.error('mausbot load error:', e.message, e.stack); }
 let speechRoutes = null;
 try { speechRoutes = require('./routes/speech'); console.log('speech routes: loaded'); } catch (e) { console.error('speech load error:', e.message, e.stack); }
+let meetingRoutes = null;
+try { meetingRoutes = require('./routes/meetings'); console.log('meeting routes: loaded'); } catch (e) { console.error('meeting load error:', e.message, e.stack); }
+let topicSetRoutes = null;
+try { topicSetRoutes = require('./routes/topicset'); console.log('topic set routes: loaded'); } catch (e) { console.error('topic set load error:', e.message, e.stack); }
 const fileUpload = require('express-fileupload');
 const cors = require('cors');
 
@@ -190,6 +194,8 @@ if (referralRoutes)      app.use('/api/referrals',     referralRoutes);
 if (tutorRoutes)         app.use('/api/tutor',         tutorRoutes);
 if (mausbotRoutes)       app.use('/api/mausbot',       mausbotRoutes);
 if (speechRoutes)        app.use('/api/speech',        speechRoutes);
+if (meetingRoutes)       app.use('/api/meetings',      meetingRoutes);
+if (topicSetRoutes)      app.use('/api/topic-set',     topicSetRoutes);
 
 // -------------------------------------------------
 // 5. JSON 404 for any unmatched route (so CORS headers are always present)

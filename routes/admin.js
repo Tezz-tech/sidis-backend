@@ -1392,7 +1392,7 @@ router.get('/features/summary', async (req, res) => {
   try {
     const [
       quizzes, flashcards, catchup, exammode, studyplanner, forecaster,
-      sidiq, tutorchat, totalUsers, examCompleted, examPassed,
+      sidiq, tutorchat, arcade, totalUsers, examCompleted, examPassed,
     ] = await Promise.all([
       usageFor(Quiz, { isAdminCreated: false }),
       usageFor(FlashcardSet),
@@ -1402,6 +1402,12 @@ router.get('/features/summary', async (req, res) => {
       usageFor(ExamForecast),
       usageFor(ActivityLog, { action: 'sidiq_viewed' }, 'timestamp'),
       usageFor(ActivityLog, { action: 'tutor_chat_message' }, 'timestamp'),
+      // Arcade games (Flash Cube, Boss Battle, Gold Vault, Truth or Toss,
+      // Study Reels) submit through the exact same /quizzes/quiz-results
+      // endpoint a plain quiz attempt does — previously every arcade play
+      // logged as a plain 'quiz_taken' activity, so arcade usage was
+      // invisible here, silently folded into the Quizzes count instead.
+      usageFor(ActivityLog, { action: 'arcade_played' }, 'timestamp'),
       User.countDocuments(),
       ExamModeSession.countDocuments({ phase: 'completed' }),
       ExamModeSession.countDocuments({ 'attempts.passed': true }),
@@ -1410,6 +1416,7 @@ router.get('/features/summary', async (req, res) => {
     const features = [
       { key: 'quizzes',      label: 'Quizzes Created',     icon: 'BookOpen',       ...quizzes },
       { key: 'flashcards',   label: 'Flashcard Sets',      icon: 'Layers',         ...flashcards },
+      { key: 'arcade',       label: 'Arcade Games',        icon: 'Gamepad2',       ...arcade },
       { key: 'catchup',      label: 'Study Catch-Up',      icon: 'GraduationCap',  ...catchup },
       { key: 'exammode',     label: 'Exam Mode',           icon: 'Zap',            ...exammode, extra: { completedExams: examCompleted, passedExams: examPassed } },
       { key: 'studyplanner', label: 'Study Planner',       icon: 'CalendarCheck',  ...studyplanner },

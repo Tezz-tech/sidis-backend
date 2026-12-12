@@ -12,6 +12,7 @@ const { extractPdfText, pdfParseAvailable } = require('../utils/pdfExtract');
 const { resolveUploadedFiles } = require('../utils/blobFetch');
 const { DISCIPLINE_MCQ_INSTRUCTION } = require('../utils/disciplinePrompt');
 const { checkAndConsumePremiumTrial } = require('../utils/subscription');
+const { getScheduleContext } = require('../utils/scheduleContext');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -640,6 +641,19 @@ router.get('/plans', auth, async (req, res) => {
   } catch (err) {
     console.error('Get plans error:', err);
     res.status(500).json({ error: 'Failed to fetch plans' });
+  }
+});
+
+// ─── GET /api/study-planner/schedule-context ──────────────────────────────────
+// The shared read other features check before deciding how much to
+// generate or which tool to recommend — see utils/scheduleContext.js.
+router.get('/schedule-context', auth, async (req, res) => {
+  try {
+    const context = await getScheduleContext(req.user.userId);
+    res.json({ success: true, ...context });
+  } catch (err) {
+    console.error('Schedule context error:', err);
+    res.status(500).json({ error: 'Failed to load schedule context' });
   }
 });
 
