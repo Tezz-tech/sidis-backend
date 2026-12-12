@@ -43,6 +43,7 @@ function getProfanityFilter() {
 
 const { gemini } = require('../utils/ai');
 const { escapeRegExp } = require('../utils/subjectResolver');
+const { getScheduleContext } = require('../utils/scheduleContext');
 
 // ─── GET /api/gamification/profile ────────────────────────────────────────────
 router.get('/profile', auth, async (req, res) => {
@@ -772,6 +773,12 @@ const APP_PAGES = [
   { route: '/pricing',        label: 'Pricing',            desc: 'Compare all subscription plans and prices.' },
 ];
 
+// The two routes where routing the student there isn't the end of the
+// job — they also need a title/subject to get started, so the tutor is
+// asked to prefill those too (used by the frontend to pre-fill the
+// create form instead of landing on an empty one).
+const HANDOFF_ROUTES = new Set(['/ai-tutor', '/study-catchup']);
+
 // ─── POST /api/gamification/tutor-chat ────────────────────────────────────────
 // Real conversational AI tutor powering the StudyBuddy "Chat" tab. Grounds
 // every answer in the student's own data (recent scores, weak topics, active
@@ -786,12 +793,13 @@ router.post('/tutor-chat', auth, async (req, res) => {
     if (!message || !message.trim()) return res.status(400).json({ error: 'message is required' });
 
     const userId = req.user.userId;
-    const [planKey, user, results, weakTopics, plan] = await Promise.all([
+    const [planKey, user, results, weakTopics, plan, scheduleContext] = await Promise.all([
       getUserPlan(userId),
       User.findById(userId).select('fullName studyBuddyName xp level currentStreak tutorChatCount tutorChatCountDate'),
       QuizResult.find({ userId }).sort({ createdAt: -1 }).limit(10).lean(),
       TopicMastery.find({ userId, status: 'weak' }).sort({ masteryScore: 1 }).limit(5).lean(),
       StudyPlan.findOne({ userId, examDate: { $gt: new Date() } }).sort({ examDate: 1 }).lean(),
+      getScheduleContext(userId).catch(() => null), // never block the chat on this
     ]);
     if (!user) return res.status(404).json({ error: 'User not found' });
 
@@ -847,6 +855,18 @@ router.post('/tutor-chat', auth, async (req, res) => {
       ? history.slice(-6).map(h => `${h.role === 'user' ? 'Student' : 'Tutor'}: ${h.content}`).join('\n')
       : '';
 
+    // Cross-tool schedule awareness (utils/scheduleContext.js) — so the
+    // tutor can reason about actual available time instead of guessing or
+    // asking when it doesn't need to.
+    const scheduleStr = scheduleContext
+      ? [
+          scheduleContext.nearestExam
+            ? `${scheduleContext.nearestExam.examName} exam in ${scheduleContext.nearestExam.daysLeft} day(s)${scheduleContext.isExamWeek ? ' — EXAM WEEK' : ''}`
+            : 'no upcoming exam on their calendar',
+          `${scheduleContext.availableMinutesToday} minute(s) of study time still scheduled for today`,
+        ].join('; ')
+      : 'no schedule data available';
+
     const prompt = `You are ${user?.studyBuddyName || 'Siddy'}, a warm, upbeat, genuinely engaging personal AI tutor AND app guide inside a study app called Sidis — think of a great tutor who also happens to know the product inside out and isn't shy about recommending the right upgrade when it genuinely helps.
 
 Student context (ground your answer in this — don't ask for info you already have here):
@@ -855,6 +875,7 @@ ${firstName ? `- Name: ${firstName}\n` : ''}- Recent quiz scores: ${recentScores
 - Weakest topics: ${weakStr}
 - Current streak: ${user?.currentStreak || 0} days, Level ${user?.level || 1}, ${user?.xp || 0} XP
 - Active study plan: ${planStr}
+- Schedule right now: ${scheduleStr}
 - Current plan: ${await getPlanName(planKey)}${lockedFeatures.length ? `\n- NOT yet unlocked on their plan: ${lockedFeatures.join('; ')}` : ' (already has full access to everything)'}
 ${historyText ? `\nRecent conversation:\n${historyText}\n` : ''}
 Student's new message: "${message.trim()}"
@@ -869,12 +890,24 @@ MATCH YOUR LENGTH TO THE QUESTION — don't default to the same length every tim
 
 YOU ARE ALSO A SHARP, NATURAL SALES REP for Sidis' paid plans — genuinely, not pushily. When a real opening comes up (they hit a limit, ask about a feature they don't have, mention exam stress a locked feature would solve, or their study pattern shows they'd clearly benefit), mention the specific plan and price from "NOT yet unlocked" above and say concretely what it'd do for THEM right now — never a generic "consider upgrading!", always tied to their actual moment. Never bring it up in a reply that has nothing to do with it, never more than once every few messages, and never if they're already on full access.
 
-You are also the app's guide. If the student asks how to do something, where to find a feature, or seems like they'd benefit from a specific page right now, mention it naturally in your reply AND set suggestedRoute/suggestedLabel below so the app can show them a button to jump straight there. Only pick a route when it's genuinely the right next step — leave both null for plain conversation. Pick ONE route from this list that best matches:
+You are also the app's guide AND its router — not just a link-dropper. When a student describes an academic problem (behind on a topic, exam coming up, doesn't understand something, wants to get ahead), figure out which ONE tool actually fits best right now and send them there, using their schedule above:
+- AI Tutor (/ai-tutor): they want to learn/understand a topic properly, section by section, with checks along the way — good for real depth when they have reasonable time.
+- Study Catch-Up (/study-catchup): they're behind and have (or can get) the actual class material to catch up on fast — summary + quiz + flashcards, good when time is tighter.
+- Exam Mode (/exam-mode): an exam is close (check the schedule above — exam week or a few days out) and they need focused exam prep, not general learning.
+- Study Planner (/study-planner): they have no active plan and need their study time organized first, before diving into any one topic.
+- Question Forecaster (/forecaster): they want to predict what's likely to be examined, from past papers.
+Only recommend one of these five when the student's message actually describes a real study problem to solve, not for small talk or app-navigation questions — for those, pick whichever APP_PAGES entry fits instead (or null).
+
+If you genuinely can't tell AI Tutor vs Study Catch-Up apart yet (e.g. you don't know if they have material to upload, or whether they're pressed for time), ask ONE short clarifying question in your reply instead of guessing — e.g. "Do you have your notes/slides to upload, or should we build this up from scratch?" or "How much time do you realistically have for this today?" — and leave suggestedRoute null until they answer. Don't ask when the schedule/context above already answers it for you (e.g. exam week → straight to Exam Mode).
+
+When you DO route to /ai-tutor or /study-catchup specifically, also fill prefillTitle/prefillSubject with your best short guess from the conversation (e.g. title: "Thermodynamics basics", subject: "Physics") so the app can pre-fill the upload form instead of handing them a blank page — leave both null for every other route.
+
+For any other navigation/feature question, mention it naturally in your reply AND set suggestedRoute/suggestedLabel so the app can show a button to jump straight there. Only pick a route when it's genuinely the right next step — leave both null for plain conversation. Full page list:
 ${APP_PAGES.map(p => `- ${p.route} — "${p.label}": ${p.desc}`).join('\n')}
 
-Return JSON: { "reply": "...", "suggestedRoute": "/exact-route-from-list-or-null", "suggestedLabel": "short button text or null" }`;
+Return JSON: { "reply": "...", "suggestedRoute": "/exact-route-from-list-or-null", "suggestedLabel": "short button text or null", "prefillTitle": "short title or null", "prefillSubject": "short subject or null" }`;
 
-    let reply, suggestedRoute = null, suggestedLabel = null;
+    let reply, suggestedRoute = null, suggestedLabel = null, prefillTitle = null, prefillSubject = null;
     try {
       const parsed = await gemini.generateJSON(prompt, { maxOutputTokens: 1500, temperature: 0.7 });
       reply = parsed.reply;
@@ -884,6 +917,10 @@ Return JSON: { "reply": "...", "suggestedRoute": "/exact-route-from-list-or-null
         suggestedLabel = (typeof parsed.suggestedLabel === 'string' && parsed.suggestedLabel.trim())
           ? parsed.suggestedLabel.trim().slice(0, 40)
           : validRoute.label;
+        if (HANDOFF_ROUTES.has(validRoute.route)) {
+          if (typeof parsed.prefillTitle === 'string' && parsed.prefillTitle.trim()) prefillTitle = parsed.prefillTitle.trim().slice(0, 80);
+          if (typeof parsed.prefillSubject === 'string' && parsed.prefillSubject.trim()) prefillSubject = parsed.prefillSubject.trim().slice(0, 40);
+        }
       }
     } catch (aiErr) {
       console.error('Tutor chat AI error:', aiErr.message);
@@ -901,7 +938,7 @@ Return JSON: { "reply": "...", "suggestedRoute": "/exact-route-from-list-or-null
     // overview. Never allowed to block or fail the actual chat reply.
     ActivityLog.create({ userId, action: 'tutor_chat_message', entityType: 'user' }).catch(() => {});
 
-    res.json({ success: true, reply, suggestedRoute, suggestedLabel });
+    res.json({ success: true, reply, suggestedRoute, suggestedLabel, prefillTitle, prefillSubject });
   } catch (err) {
     console.error('Tutor chat error:', err);
     res.status(500).json({ error: 'Server error' });

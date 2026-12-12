@@ -618,6 +618,26 @@ router.get('/:id', auth, async (req, res) => {
   }
 });
 
+// ── GET /api/catchup/:id/handoff-text ───────────────────────────────────────────
+// Deliberate, narrow exception to the "-combinedText" convention above:
+// this exists for exactly one purpose — a student who's done with a
+// Catch-Up session choosing to carry the same material into AI Tutor for
+// spaced long-term revision. The frontend round-trips this text straight
+// into POST /tutor/create as pastedText, so no server-to-server duplication
+// of tutor.js's creation pipeline is needed. Not used by routine session
+// viewing, only this one explicit handoff action.
+router.get('/:id/handoff-text', auth, async (req, res) => {
+  try {
+    const session = await CatchUpSession
+      .findOne({ _id: req.params.id, userId: req.user.userId })
+      .select('title subject combinedText').lean();
+    if (!session) return res.status(404).json({ error: 'Catch-up session not found.' });
+    res.json({ success: true, title: session.title, subject: session.subject, text: session.combinedText || '' });
+  } catch (err) {
+    res.status(500).json({ error: `Failed to fetch session text: ${err.message}` });
+  }
+});
+
 // ── DELETE /api/catchup/:id ─────────────────────────────────────────────────────
 // Deletes only the session record — any Quiz/FlashcardSet already generated
 // from it stay, reachable via My Quizzes / My Flashcards regardless.
