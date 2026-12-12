@@ -269,6 +269,14 @@ class AIClient {
 
     const totalCombos = this._keys.length * MODELS.length;
     let combosTried = 0;
+    // A combo that returns text but no real citable sources isn't proof
+    // grounding is unavailable everywhere — keep it as a last-resort
+    // fallback, but keep sweeping the remaining (model, tool shape) combos
+    // on the chance one of them actually grounds the response. Returning
+    // on the very first non-throwing attempt (the old behavior) meant a
+    // model that silently skipped the search tool could mask every other
+    // combo that would have actually grounded.
+    let fallback = null;
 
     combos: while (combosTried < totalCombos) {
       if (!this._genAI) { this._advanceKey(); combosTried += MODELS.length; continue; }
@@ -292,7 +300,8 @@ class AIClient {
             .map(c => ({ title: c.web?.title || c.web?.uri || 'Source', url: c.web?.uri || '' }))
             .filter(s => s.url);
 
-          return { text, sources, grounded: sources.length > 0 || !!metadata };
+          if (sources.length > 0) return { text, sources, grounded: true };
+          if (!fallback) fallback = { text, sources: [], grounded: false };
         } catch (err) {
           if (this._isKeyLevelError(err)) {
             console.warn(`[AI] [grounded] ${keyLabel} rejected — rotating key. (${err.message})`);
@@ -310,6 +319,7 @@ class AIClient {
       combosTried++;
     }
 
+    if (fallback) return fallback;
     throw new Error('No (key, model) combination supports search grounding right now.');
   }
 }
