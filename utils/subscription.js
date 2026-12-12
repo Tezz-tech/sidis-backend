@@ -75,7 +75,12 @@ async function getAllPackages() {
 async function getPlanFeatures(planKey) {
   if (planKey && planKey !== 'free') return FULL_ACCESS;
   const pkg = await getPackageByKey('free');
-  return pkg ? pkg.access : DEFAULT_ACCESS;
+  // getPackageByKey uses .lean(), which returns the raw stored document
+  // with no Mongoose hydration — a field added to AccessSchema after the
+  // free package was last saved in the DB is simply absent from pkg.access,
+  // not defaulted. Merging DEFAULT_ACCESS underneath covers that gap for
+  // every existing deployment without needing a manual re-save.
+  return pkg ? { ...DEFAULT_ACCESS, ...pkg.access } : DEFAULT_ACCESS;
 }
 
 /**
