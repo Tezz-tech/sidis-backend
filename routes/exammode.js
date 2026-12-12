@@ -3,14 +3,16 @@
 // checks understanding, then a real timed Quiz gets generated and graded
 // against the material — with pass/fail feedback and retake advice.
 //
-// Free vs paid: uploading material, the walkthrough, and the Q&A chat are
-// open to every account — only the two genuinely costly/premium actions
-// (finding real past questions via live web search, and generating the
-// actual timed exam) spend a shared premium-tool trial credit when not on
-// a paid plan (see requireExamModeAccess below, and which routes it's
-// actually applied to). Retaking or extending an exam that was already
-// generated for THIS session doesn't spend another credit — that session
-// already paid its way in.
+// Free vs paid: Exam Mode itself — uploading material, the walkthrough, the
+// Q&A chat, and generating/retaking the actual timed exam — is free for
+// every account, no trial, no cap. The one thing that's genuinely paid-only
+// is finding REAL, verified past exam questions via live web search in
+// /find-past-questions (source: 'web') — a quality ceiling, not a blanket
+// paywall on the tool: free users can still get AI-synthesized practice
+// questions (source: 'ai', clearly labeled as not real/verified) with no
+// gate at all. See checkExamModeVerifiedAccess below — it's a flat paid-plan
+// check, not the shared premium trial pool, so there's no "N free peeks" at
+// verified questions; a free account always gets the AI-only path.
 const express         = require('express');
 const router          = express.Router();
 const auth            = require('../middlewares/auth');
@@ -19,37 +21,29 @@ const Quiz            = require('../models/Quiz');
 const QuizResult       = require('../models/QuizResult');
 const TopicMastery    = require('../models/TopicMastery');
 const { gemini, withTimeout } = require('../utils/ai');
-const { getUserPlan, getPlanFeatures, checkAndConsumePremiumTrial } = require('../utils/subscription');
+const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
 const { extractPdfText, pdfParseAvailable } = require('../utils/pdfExtract');
 const { resolveUploadedFiles } = require('../utils/blobFetch');
 const { DISCIPLINE_MIXED_INSTRUCTION } = require('../utils/disciplinePrompt');
 const { buildPidginInstruction } = require('../utils/pidginPrompt');
 
-// Exam Mode plan, or a shared premium-tool trial credit (see
-// utils/subscription.js) for everyone else. Applied per-route, not to the
-// whole router — see the header comment above. Used two ways: as Express
-// middleware (generate-exam) and called directly inline inside
-// find-past-questions, where only one of its two sources needs the gate.
-async function checkExamModeAccess(userId) {
+// Flat paid-plan check for REAL, verified past questions only (see header
+// comment) — any paid plan passes (FULL_ACCESS grants `examMode` to all of
+// them, see utils/subscription.js), free never does. No trial pool here:
+// unlike the other premium tools, there's no "try verified questions N
+// times for free" — a free account always gets routed to the AI-only path.
+async function checkExamModeVerifiedAccess(userId) {
   try {
-    const trial = await checkAndConsumePremiumTrial(userId, 'examMode');
-    if (!trial.allowed) {
-      // `error` carries the human-readable message — the frontend's fetch
-      // wrapper surfaces `data.error` as the thrown Error's `.message`, so
-      // putting the code there instead (as this used to) would show the
-      // raw code to the student instead of the actual explanation.
-      return { error: trial.message, code: 'trial_limit_reached', used: trial.used, limit: trial.limit };
-    }
-    return null;
+    const plan     = await getUserPlan(userId);
+    const features = await getPlanFeatures(plan);
+    if (features.examMode) return null;
+    return {
+      error: 'Real, verified past exam questions are a paid-plan feature. Upgrade to any paid plan, or use AI-generated practice questions instead — free, no limit.',
+      code: 'upgrade_required',
+    };
   } catch (err) {
     return null; // fail open so a DB error doesn't permanently lock users out
   }
-}
-
-async function requireExamModeAccess(req, res, next) {
-  const err = await checkExamModeAccess(req.user.userId);
-  if (err) return res.status(403).json(err);
-  next();
 }
 
 // ── Shared monthly quota — same check/counter as POST /quizzes/generate-quiz
@@ -318,9 +312,10 @@ router.post('/find-past-questions', auth, async (req, res) => {
     if (!subject) return res.status(400).json({ error: 'Subject is required.' });
 
     if (source === 'web') {
-      // Only the live-web-search path is gated — it's the genuinely costly
-      // one. The AI-practice path below needs no plan at all.
-      const planErr = await checkExamModeAccess(req.user.userId);
+      // Only the live-web-search (verified) path is gated — it's the one
+      // genuine quality ceiling in this tool. The AI-practice path below
+      // needs no plan at all.
+      const planErr = await checkExamModeVerifiedAccess(req.user.userId);
       if (planErr) return res.status(403).json(planErr);
 
       const prompt = `Find real past exam questions for "${subject}"${title ? ` — specifically: ${title}` : ''} by searching the web for actual past papers, question banks, or sample questions from real courses, textbooks, or institutions.
@@ -659,7 +654,9 @@ readyForExam should only be true once real understanding has been demonstrated a
 });
 
 // ── POST /api/exammode/:id/generate-exam ──────────────────────────────────────
-router.post('/:id/generate-exam', auth, requireExamModeAccess, async (req, res) => {
+// Free for everyone — see header comment. Still runs the shared monthly AI
+// quota below (checkAndReportQuota), same as every other AI quiz source.
+router.post('/:id/generate-exam', auth, async (req, res) => {
   try {
     if (!gemini.ready)
       return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
@@ -700,10 +697,9 @@ router.post('/:id/generate-exam', auth, requireExamModeAccess, async (req, res) 
 // ── POST /api/exammode/:id/retake ─────────────────────────────────────────────
 // Regenerates a fresh exam (new questions from the same material + prior
 // qaSummary) rather than reusing the identical quiz — discourages rote
-// memorization of the specific questions from a failed attempt. Not
-// re-gated by requireExamModeAccess — this session's exam was already
-// unlocked once (by generate-exam), so retaking it doesn't spend another
-// trial credit, same as how Study Planner's session actions work.
+// memorization of the specific questions from a failed attempt. Generating
+// an exam is free for everyone (see header comment), so there's no plan
+// gate to re-apply here either — just the same shared monthly AI quota.
 router.post('/:id/retake', auth, async (req, res) => {
   try {
     if (!gemini.ready)
@@ -739,9 +735,8 @@ router.post('/:id/retake', auth, async (req, res) => {
 // ── POST /api/exammode/:id/add-questions ───────────────────────────────────────
 // Body: { count }. Appends more AI-generated questions to the session's
 // CURRENT quiz (in progress or just finished) instead of ending the exam at
-// a fixed count — lets the student keep going as long as they want. Not
-// re-gated by requireExamModeAccess — same "already unlocked this
-// session" reasoning as /retake above.
+// a fixed count — lets the student keep going as long as they want. Same
+// "free, just the shared monthly AI quota" reasoning as /retake above.
 router.post('/:id/add-questions', auth, async (req, res) => {
   try {
     if (!gemini.ready)

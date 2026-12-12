@@ -32,10 +32,12 @@ const FULL_ACCESS = {
 // Maps each trial-gated tool to the real paid feature flag that unlocks
 // it — a paying user bypasses the shared trial pool entirely for any of
 // these, exactly as if `premiumTrialLimit` didn't exist.
+// Exam Mode is NOT in this pool — it's free for everyone outright now; only
+// its "verified real past questions" sub-feature is paid-plan-gated, with
+// no trial fallback at all (see routes/exammode.js).
 const PREMIUM_TRIAL_TOOLS = {
   studyPlanner: 'moreTools',
   studyCatchup: 'moreTools',
-  examMode:     'examMode',
   forecaster:   'forecaster',
   studyJourney: 'studyJourney',
   sidIQ:        'sidIQ',
@@ -112,7 +114,7 @@ async function getFeatureRequiredPlanMap(featureKeys) {
 }
 
 const PREMIUM_TRIAL_TOOL_LABEL =
-  'Study Planner, Study Catch-Up, Exam Mode, Question Forecaster, Study Journey, and Sidis IQ';
+  'Study Planner, Study Catch-Up, Question Forecaster, Study Journey, and Sidis IQ';
 
 /**
  * Read-only preview of a user's shared premium-tool trial status — no
@@ -128,7 +130,7 @@ async function getPremiumTrialStatus(userId, features) {
 }
 
 /**
- * Gate + spend for one of the six PREMIUM_TRIAL_TOOLS. If the user's plan
+ * Gate + spend for one of the PREMIUM_TRIAL_TOOLS. If the user's plan
  * already includes the tool's own feature flag, this is a no-op pass
  * (never touches the counter). Otherwise atomically checks-and-increments
  * the shared lifetime counter in one Mongo op (`premiumTrialUsed: { $lt: limit }`
