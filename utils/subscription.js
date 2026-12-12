@@ -12,6 +12,7 @@ const DEFAULT_ACCESS = {
   aiQuizzesPerMonth: 5, unlimitedQuizzes: false, moreTools: false, studyJourney: false,
   examMode: false, studyBuddy: false, forecaster: false, sidIQ: false,
   sidIQMonthlyLimit: 0, adFree: false, tutorChatDailyLimit: 15, premiumTrialLimit: 5,
+  timeBoxedTrialMinutes: 120,
 };
 
 // Paying for ANY plan unlocks EVERYTHING — packages only ever differ by
@@ -27,6 +28,7 @@ const FULL_ACCESS = {
   aiQuizzesPerMonth: -1, unlimitedQuizzes: true, moreTools: true, studyJourney: true,
   examMode: true, studyBuddy: true, forecaster: true, sidIQ: true,
   sidIQMonthlyLimit: -1, adFree: true, tutorChatDailyLimit: -1, premiumTrialLimit: -1,
+  timeBoxedTrialMinutes: -1,
 };
 
 // Maps each trial-gated tool to the real paid feature flag that unlocks
@@ -34,11 +36,21 @@ const FULL_ACCESS = {
 // these, exactly as if `premiumTrialLimit` didn't exist.
 // Exam Mode is NOT in this pool — it's free for everyone outright now; only
 // its "verified real past questions" sub-feature is paid-plan-gated, with
-// no trial fallback at all (see routes/exammode.js).
+// no trial fallback at all (see routes/exammode.js). Study Journey and
+// Sidis IQ aren't in this pool either — see TIME_BOXED_TRIAL_TOOLS below,
+// they use a shared time window instead of a shared use count.
 const PREMIUM_TRIAL_TOOLS = {
   studyPlanner: 'moreTools',
   studyCatchup: 'moreTools',
   forecaster:   'forecaster',
+};
+
+// Same bypass-if-paid idea as PREMIUM_TRIAL_TOOLS, but gated by
+// checkAndConsumeTimeBoxedTrial's shared 2-hour (admin-configurable)
+// lifetime window instead of a discrete use count — these two tools are
+// more "sit and browse" dashboards than one-shot actions, so counting
+// visits as "uses" fit badly.
+const TIME_BOXED_TRIAL_TOOLS = {
   studyJourney: 'studyJourney',
   sidIQ:        'sidIQ',
 };
@@ -187,6 +199,72 @@ async function checkAndConsumePremiumTrial(userId, tool) {
   };
 }
 
+const TIME_BOXED_TRIAL_TOOL_LABEL = 'Study Journey and Sidis IQ';
+
+/**
+ * Read-only preview of a user's shared time-boxed trial status (Study
+ * Journey / Sidis IQ) — no state change.
+ */
+async function getTimeBoxedTrialStatus(userId, features) {
+  const limitMinutes = features.timeBoxedTrialMinutes;
+  if (limitMinutes === -1) return { limitMinutes: -1, remainingMinutes: -1, exhausted: false, startedAt: null };
+  const user = await User.findById(userId).select('timeBoxedTrialStartedAt').lean();
+  if (!user?.timeBoxedTrialStartedAt) return { limitMinutes, remainingMinutes: limitMinutes, exhausted: false, startedAt: null };
+  const elapsedMinutes = (Date.now() - new Date(user.timeBoxedTrialStartedAt).getTime()) / 60000;
+  return {
+    limitMinutes,
+    remainingMinutes: Math.max(0, Math.round(limitMinutes - elapsedMinutes)),
+    exhausted: elapsedMinutes >= limitMinutes,
+    startedAt: user.timeBoxedTrialStartedAt,
+  };
+}
+
+/**
+ * Gate for Study Journey / Sidis IQ (TIME_BOXED_TRIAL_TOOLS). If the user's
+ * plan already includes the tool's own feature flag, this is a no-op pass.
+ * Otherwise starts a shared lifetime 2-hour (admin-configurable) window the
+ * first time either tool is opened (atomic set-if-null, so two concurrent
+ * first-opens can't each restart the clock), then just checks elapsed time
+ * against it on every call after that — no counter to increment, so repeat
+ * visits within the window are free. Call this right before serving the
+ * tool's real content, same as checkAndConsumePremiumTrial.
+ */
+async function checkAndConsumeTimeBoxedTrial(userId, tool) {
+  const featureKey = TIME_BOXED_TRIAL_TOOLS[tool];
+  if (!featureKey) throw new Error(`Unknown time-boxed trial tool: ${tool}`);
+
+  const plan     = await getUserPlan(userId);
+  const features = await getPlanFeatures(plan);
+  if (features[featureKey]) return { allowed: true, isTrial: false };
+
+  const limitMinutes = features.timeBoxedTrialMinutes;
+  if (limitMinutes === -1) return { allowed: true, isTrial: true, remainingMinutes: -1 };
+
+  let user = await User.findOneAndUpdate(
+    { _id: userId, timeBoxedTrialStartedAt: null },
+    { $set: { timeBoxedTrialStartedAt: new Date() } },
+    { new: true }
+  ).select('timeBoxedTrialStartedAt').lean();
+  if (!user) user = await User.findById(userId).select('timeBoxedTrialStartedAt').lean();
+
+  const elapsedMinutes = (Date.now() - new Date(user.timeBoxedTrialStartedAt).getTime()) / 60000;
+  if (elapsedMinutes >= limitMinutes) {
+    return {
+      allowed: false,
+      remainingMinutes: 0,
+      limitMinutes,
+      message: `Your free ${limitMinutes}-minute trial window for ${TIME_BOXED_TRIAL_TOOL_LABEL} has ended. Upgrade to any paid plan for unlimited access.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    isTrial: true,
+    limitMinutes,
+    remainingMinutes: Math.max(0, Math.round(limitMinutes - elapsedMinutes)),
+  };
+}
+
 /**
  * The user's own active subscription (regardless of isGroup), or null.
  */
@@ -282,4 +360,5 @@ module.exports = {
   getEffectiveSubscription, getOwnActiveSubscription, getGroupSubscriptionForMember,
   grantBonusAccessDays,
   PREMIUM_TRIAL_TOOLS, getPremiumTrialStatus, checkAndConsumePremiumTrial,
+  TIME_BOXED_TRIAL_TOOLS, getTimeBoxedTrialStatus, checkAndConsumeTimeBoxedTrial,
 };

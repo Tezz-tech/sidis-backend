@@ -74,11 +74,18 @@ const userSchema = new mongoose.Schema({
   spinCount:    { type: Number, default: 0 },
 
   // ── Premium tool free trial ────────────────────────────
-  // Lifetime count (never reset) of trial uses spent across the 6
-  // fully-paid-locked tools (Study Planner, Study Catch-Up, Exam Mode,
-  // Question Forecaster, Study Journey, Sidis IQ) — see
-  // utils/subscription.js's checkAndConsumePremiumTrial.
+  // Lifetime count (never reset) of trial uses spent across Study Planner,
+  // Study Catch-Up, Question Forecaster — see utils/subscription.js's
+  // checkAndConsumePremiumTrial. Study Journey and Sidis IQ use the
+  // time-boxed trial below instead; Exam Mode isn't in either pool — it's
+  // free outright.
   premiumTrialUsed: { type: Number, default: 0 },
+
+  // Study Journey & Sidis IQ share one lifetime 2-hour (admin-configurable)
+  // window instead of counting discrete uses — set once, on whichever of
+  // the two a free user opens first. See
+  // utils/subscription.js's checkAndConsumeTimeBoxedTrial.
+  timeBoxedTrialStartedAt: { type: Date, default: null },
 
   // ── Ads Remover ───────────────────────────────────────
   adsRemovedUntil: { type: Date, default: null },
