@@ -13,6 +13,10 @@ const { resolveUploadedFiles } = require('../utils/blobFetch');
 const { DISCIPLINE_MCQ_INSTRUCTION } = require('../utils/disciplinePrompt');
 const { checkAndConsumePremiumTrial } = require('../utils/subscription');
 const { getScheduleContext } = require('../utils/scheduleContext');
+const mammoth = require('mammoth');
+
+const isDocx  = (file) => (file.mimetype || '').includes('word') || /\.docx?$/i.test(file.name || '');
+const isImage = (file) => (file.mimetype || '').startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(file.name || '');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -315,13 +319,25 @@ router.post('/:planId/subject-material', auth, async (req, res) => {
     }
 
     if (pdfFile) {
-      fileName = pdfFile.name || 'document.pdf';
+      fileName = pdfFile.name || 'document';
 
-      if (extractionMode === 'vision') {
+      if (isDocx(pdfFile)) {
+        try {
+          extractedText = (await mammoth.extractRawText({ buffer: pdfFile.data })).value.trim();
+          if (!extractedText) return res.status(422).json({ error: 'No text found in this document.' });
+        } catch (docxErr) {
+          console.error('Docx parse error:', docxErr.message);
+          return res.status(422).json({ error: 'Could not read this document. Try pasting the notes instead.' });
+        }
+
+      // A photo/scan has no extractable text layer, so it always goes through
+      // AI vision regardless of the text/vision toggle — there's no other
+      // way to read it.
+      } else if (isImage(pdfFile) || extractionMode === 'vision') {
         if (!gemini.ready) return res.status(503).json({ error: 'AI service is temporarily unavailable. Please try again shortly.' });
-        const visionPrompt = `You are transcribing study material for a student. The material for "${subject}" is attached as a PDF file — read all text AND any diagrams, charts, tables, photos, or images it contains.
+        const visionPrompt = `You are transcribing study material for a student. The material for "${subject}" is attached as a file — read all text AND any diagrams, charts, tables, photos, or images it contains.
 
-Produce a thorough, detailed prose transcript of everything in the material — all text content plus a full written description of every diagram, chart, table, or image (what it shows, its labels, and what it demonstrates) — detailed enough that someone who never saw the PDF could fully understand it from this transcript alone. This will be used to generate quiz questions later, so be comprehensive.
+Produce a thorough, detailed prose transcript of everything in the material — all text content plus a full written description of every diagram, chart, table, or image (what it shows, its labels, and what it demonstrates) — detailed enough that someone who never saw the original could fully understand it from this transcript alone. This will be used to generate quiz questions later, so be comprehensive.
 
 Return ONLY valid JSON: { "transcript": "..." }`;
         try {
@@ -331,10 +347,10 @@ Return ONLY valid JSON: { "transcript": "..." }`;
             { maxOutputTokens: 4096, temperature: 0.4 }
           );
           extractedText = String(parsed.transcript || '').trim();
-          if (!extractedText) return res.status(422).json({ error: 'AI could not read this PDF. Try "Text Only" or paste the notes instead.' });
+          if (!extractedText) return res.status(422).json({ error: 'AI could not read this file. Try pasting the notes instead.' });
         } catch (aiErr) {
-          console.error('PDF vision error:', aiErr.message);
-          return res.status(422).json({ error: `AI failed to read this PDF: ${aiErr.message}` });
+          console.error('Material vision error:', aiErr.message);
+          return res.status(422).json({ error: `AI failed to read this file: ${aiErr.message}` });
         }
       } else {
         if (!pdfParseAvailable()) return res.status(503).json({ error: 'PDF parser unavailable on this server.' });
@@ -350,7 +366,7 @@ Return ONLY valid JSON: { "transcript": "..." }`;
     } else if (req.body?.notes?.trim()) {
       extractedText = req.body.notes.trim();
     } else {
-      return res.status(400).json({ error: 'Send a PDF file (field: pdf) or a notes text body' });
+      return res.status(400).json({ error: 'Send a file (field: pdf) or a notes text body' });
     }
 
     // Upsert into subjectMaterials array
