@@ -12,7 +12,7 @@ const ActivityLog = require('../models/ActivityLog');
 const { gemini, capText, withTimeout } = require('../utils/ai');
 const { resolveSpecificSubject, escapeRegExp } = require('../utils/subjectResolver');
 const { computeAndSyncUserStats } = require('../utils/userStats');
-const { getUserPlan, getPlanFeatures } = require('../utils/subscription');
+const { getUserPlan, getPlanFeatures, getTimeBoxedTrialStatus } = require('../utils/subscription');
 
 // Build a quizId → specific-subject map for results tagged as "General"
 async function buildQuizSubjectMap(results) {
@@ -185,11 +185,18 @@ router.get('/sid-iq', auth, async (req, res) => {
     const plan     = await getUserPlan(userId);
     const features = await getPlanFeatures(plan);
     if (!features.sidIQ) {
-      return res.status(403).json({
-        error:    'plan_required',
-        message:  "Sidis IQ is available on all paid plans except Exam Mode.",
-        required: 'weekly_group',
-      });
+      // Free users can still be here on their shared time-boxed trial (the
+      // page's own pre-flight POST /payments/consume-tool-trial starts/
+      // checks that window) — this route just needs to not hard-block them
+      // on top of it, which it previously did, checking only the paid flag.
+      const trial = await getTimeBoxedTrialStatus(userId, features);
+      if (trial.exhausted) {
+        return res.status(403).json({
+          error:    'plan_required',
+          message:  "Sidis IQ is available on all paid plans except Exam Mode.",
+          required: 'weekly_group',
+        });
+      }
     }
 
     // Fire-and-forget usage tracking — Sidis IQ has no collection of its
