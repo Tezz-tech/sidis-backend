@@ -67,15 +67,20 @@ router.get('/profile', auth, async (req, res) => {
     user.bestStreak     = visit.bestStreak;
     user.xp             = visit.xp;
 
-    const levelInfo  = getLevelInfo(user.xp || 0);
+    const levelInfo = getLevelInfo(user.xp || 0);
+    const oldLevel  = user.level || 1;
+    // Update in-memory level before checkNewBadges (same reason as the xp/streak
+    // fields above) — otherwise a visit-granted XP bump that crosses into Level 5
+    // would have its level_5 badge check read the stale pre-visit level and miss
+    // firing until the next page load.
+    user.level = levelInfo.level;
     const newBadges  = checkNewBadges(user, results);
 
-    if (newBadges.length > 0 || user.level !== levelInfo.level) {
+    if (newBadges.length > 0 || oldLevel !== levelInfo.level) {
       const update = { $set: { level: levelInfo.level } };
       if (newBadges.length > 0) update.$addToSet = { badges: { $each: newBadges } };
       await User.updateOne({ _id: userId }, update);
       // Keep in-memory user in sync for the response below
-      user.level  = levelInfo.level;
       if (newBadges.length > 0)
         user.badges = [...new Set([...(user.badges || []), ...newBadges])];
     }
