@@ -35,6 +35,11 @@ const userSchema = new mongoose.Schema({
   bestStreak:        { type: Number, default: 0 },
   weeklyImprovement: { type: Number, default: 0 },
   lastQuizDate:      { type: Date,   default: null },
+  // Gates currentStreak/bestStreak advancement — separate from lastQuizDate
+  // (which push.js's daily reminder still reads to mean "took a quiz today")
+  // because the streak itself now advances from simply opening the app
+  // (see utils/userStats.js's recordDailyVisit), not only from a quiz.
+  lastStreakCreditDate: { type: Date, default: null },
   lastLogin:         { type: Date,   default: null },
   lastActive:        { type: Date,   default: Date.now },
   isActive:          { type: Boolean, default: true },

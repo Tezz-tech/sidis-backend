@@ -32,15 +32,13 @@ function isSameDay(date1, date2) {
 //
 // `advanceStreak` must be true ONLY when a quiz was just completed right now
 // (the quiz-submission path) — never on a passive read like a dashboard load.
-// Streak advancement compares `lastQuizDate` against *today*, so if it ran on
-// every read, merely opening the dashboard the day after a quiz (before that
-// day's quiz was taken) would increment the streak on its own; `lastQuizDate`
-// only moves forward when a new quiz actually exists, so from the day after
-// that it would always see a >1-day gap and permanently reset to 1 — the
-// streak would never pass day 1 for anyone who doesn't take a quiz at the
-// exact same point every single day. Passive callers get the stored
+// Streak advancement compares `lastStreakCreditDate` (not `lastQuizDate`, see
+// recordDailyVisit below) against *today*, so if this ran on every read, a
+// passive dashboard load would advance the streak on its own before the
+// day's real activity happened. Passive callers get the stored
 // currentStreak/bestStreak back untouched; only the real completion path is
-// allowed to move them.
+// allowed to move them from here (recordDailyVisit is the other, separate
+// path allowed to move them, from simply opening the app).
 async function computeAndSyncUserStats(user, results, { advanceStreak = false } = {}) {
   const quizzesTaken = results.length;
   const totalScore   = results.reduce((sum, r) => sum + (r.score || 0), 0);
@@ -53,13 +51,19 @@ async function computeAndSyncUserStats(user, results, { advanceStreak = false } 
   const today = new Date();
   let currentStreak = user.currentStreak || 0;
   let bestStreak     = user.bestStreak    || 0;
-  const lastQuizDate = user.lastQuizDate  || null;
+  // Falls back to the old lastQuizDate gate when lastStreakCreditDate has
+  // never been set (every existing user, right after this field was added)
+  // — otherwise everyone's already-legitimate streak would get wrongly
+  // reset to 1 on their first run through this since the new field defaults
+  // to null regardless of how real their streak already was.
+  const lastStreakCreditDate = user.lastStreakCreditDate || user.lastQuizDate || null;
+  let newStreakCreditDate = lastStreakCreditDate;
 
   if (advanceStreak && quizzesTaken > 0) {
-    if (lastQuizDate) {
-      if (isSameDay(lastQuizDate, today)) {
+    if (lastStreakCreditDate) {
+      if (isSameDay(lastStreakCreditDate, today)) {
         // already counted today, streak stays
-      } else if (isConsecutiveDay(lastQuizDate, today)) {
+      } else if (isConsecutiveDay(lastStreakCreditDate, today)) {
         currentStreak += 1;
       } else {
         currentStreak = 1; // streak broken
@@ -68,6 +72,7 @@ async function computeAndSyncUserStats(user, results, { advanceStreak = false } 
       currentStreak = 1;
     }
     if (currentStreak > bestStreak) bestStreak = currentStreak;
+    newStreakCreditDate = today;
   }
 
   let weeklyImprovement = 0;
@@ -96,6 +101,7 @@ async function computeAndSyncUserStats(user, results, { advanceStreak = false } 
     hoursPracticed: roundedHours,
     currentStreak, bestStreak, weeklyImprovement,
     lastQuizDate: newLastQuizDate,
+    lastStreakCreditDate: newStreakCreditDate,
   };
 
   if (advanceStreak && currentStreak > 0 && currentStreak % 7 === 0 && currentStreak > lastRewarded) {
@@ -131,4 +137,42 @@ async function computeAndSyncUserStats(user, results, { advanceStreak = false } 
   };
 }
 
-module.exports = { isConsecutiveDay, isSameDay, computeAndSyncUserStats };
+// Advances currentStreak/bestStreak from simply opening the app, once per
+// calendar day — called from a route the frontend hits on every page load
+// (GET /gamification/profile, via NavUser) rather than only on quiz
+// completion. Shares the lastStreakCreditDate gate with
+// computeAndSyncUserStats's advanceStreak path so a quiz and a plain visit
+// on the same day never double-advance the streak, whichever happens first.
+// Also bumps lastActive, which nothing was previously writing.
+async function recordDailyVisit(user) {
+  const today = new Date();
+  // Same lastQuizDate fallback as computeAndSyncUserStats, for the same
+  // migration reason — see its comment.
+  const lastStreakCreditDate = user.lastStreakCreditDate || user.lastQuizDate || null;
+  let currentStreak = user.currentStreak || 0;
+  let bestStreak     = user.bestStreak    || 0;
+
+  if (lastStreakCreditDate && isSameDay(lastStreakCreditDate, today)) {
+    // Already credited today (by an earlier visit or a quiz) — just
+    // refresh lastActive, don't touch the streak fields.
+    const User = mongoose.model('User');
+    await User.updateOne({ _id: user._id }, { $set: { lastActive: today } });
+    return { currentStreak, bestStreak };
+  }
+
+  if (lastStreakCreditDate && isConsecutiveDay(lastStreakCreditDate, today)) {
+    currentStreak += 1;
+  } else {
+    currentStreak = 1; // no prior credit, or the streak was broken
+  }
+  if (currentStreak > bestStreak) bestStreak = currentStreak;
+
+  const User = mongoose.model('User');
+  await User.updateOne({ _id: user._id }, {
+    $set: { currentStreak, bestStreak, lastStreakCreditDate: today, lastActive: today },
+  });
+
+  return { currentStreak, bestStreak };
+}
+
+module.exports = { isConsecutiveDay, isSameDay, computeAndSyncUserStats, recordDailyVisit };

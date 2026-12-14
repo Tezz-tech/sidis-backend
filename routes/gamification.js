@@ -11,6 +11,7 @@ const ActivityLog = require('../models/ActivityLog');
 const Subscription = require('../models/Subscription');
 const Package = require('../models/Package');
 const { getUserPlan, getPlanFeatures, getPlanName, getFeatureRequiredPlanMap, grantBonusAccessDays } = require('../utils/subscription');
+const { recordDailyVisit } = require('../utils/userStats');
 
 // Feature keys worth pitching mid-conversation when a student hits one —
 // matches the upgrade-prompt flags in Package.access (see models/Package.js).
@@ -54,6 +55,16 @@ router.get('/profile', auth, async (req, res) => {
       QuizResult.find({ userId }),
     ]);
     if (!user) return res.status(404).json({ error: 'User not found' });
+
+    // This fires on every page load (NavUser renders it on every authenticated
+    // page), so it's the one reliable "the app was actually opened today"
+    // signal — advances the streak from that alone, not only from finishing
+    // a quiz. Update the in-memory user before badge checks below so a
+    // streak badge/milestone earned purely by showing up today still fires
+    // immediately instead of waiting for the next quiz.
+    const visit = await recordDailyVisit(user);
+    user.currentStreak = visit.currentStreak;
+    user.bestStreak     = visit.bestStreak;
 
     const levelInfo  = getLevelInfo(user.xp || 0);
     const newBadges  = checkNewBadges(user, results);
