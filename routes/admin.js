@@ -945,7 +945,7 @@ router.get("/dashboard/stats", async (req, res) => {
       totalUsers, totalQuizzes, totalFlashcards, totalQuizResults,
       activeUsers, activeSubscriptions, totalSubscriptions,
       totalRevenueAgg, monthlyRevenueAgg,
-      recentActivities, weeklyActivityAgg,
+      recentActivities, weeklyActivityAgg, newUsersAgg,
     ] = await Promise.all([
       User.countDocuments(),
       Quiz.countDocuments(),
@@ -970,9 +970,17 @@ router.get("/dashboard/stats", async (req, res) => {
         { $match: { timestamp: { $gte: sevenDaysAgoStart } } },
         { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$timestamp' } }, count: { $sum: 1 } } },
       ]),
+      // New signups per day over the last 30 days, for the "New User Growth"
+      // chart — real User.createdAt counts, not the old mock/sample data the
+      // dashboard used to show.
+      User.aggregate([
+        { $match: { createdAt: { $gte: startOfDaysAgo(now, 30) } } },
+        { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } }, count: { $sum: 1 } } },
+      ]),
     ]);
 
     const weeklyActivityTrend = buildWeeklyTrend(weeklyActivityAgg, now);
+    const newUsersTrend       = buildTrend(newUsersAgg, now, 30);
 
     const scoreAgg = totalQuizResults > 0
       ? await QuizResult.aggregate([{ $group: { _id: null, avg: { $avg: "$score" } } }])
@@ -999,6 +1007,7 @@ router.get("/dashboard/stats", async (req, res) => {
         details:   a.details,
       })),
       weeklyActivityTrend,
+      newUsersTrend,
     });
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch dashboard stats" });
