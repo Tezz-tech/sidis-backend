@@ -65,6 +65,7 @@ router.get('/profile', auth, async (req, res) => {
     const visit = await recordDailyVisit(user);
     user.currentStreak = visit.currentStreak;
     user.bestStreak     = visit.bestStreak;
+    user.xp             = visit.xp;
 
     const levelInfo  = getLevelInfo(user.xp || 0);
     const newBadges  = checkNewBadges(user, results);
@@ -99,6 +100,7 @@ router.get('/profile', auth, async (req, res) => {
       newBadges,
       powerUps:       user.powerUps || { timeFreeze: 0, fiftyFifty: 0, hint: 0, doubleXP: 0 },
       currentStreak:  user.currentStreak || 0,
+      streakReward:   visit.streakReward || null,
       totalWagersWon: user.totalWagersWon || 0,
       studyBuddyName: user.studyBuddyName || 'Siddy',
       activeWager:    user.activeWager || null,

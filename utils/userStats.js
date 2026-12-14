@@ -26,6 +26,43 @@ function isSameDay(date1, date2) {
     d1.getDate() === d2.getDate();
 }
 
+// Every 7-day streak milestone (7, 14, 21, ...) pays out once — gated on
+// lastStreakRewardStreak so re-computing stats later the same day (or a
+// streak that later breaks and climbs back past an old milestone) never
+// double-pays the same milestone. Shared by computeAndSyncUserStats and
+// recordDailyVisit so the reward fires from whichever one crosses the
+// milestone first. Returns null when no reward is due; otherwise
+// { fields, streakReward } — `fields` merges into the caller's $set,
+// `streakReward` goes back to the frontend to show the celebration popup.
+const STREAK_REWARD_XP = 50;
+function buildStreakReward(user, currentStreak) {
+  const lastRewarded = user.lastStreakRewardStreak || 0;
+  if (!(currentStreak > 0 && currentStreak % 7 === 0 && currentStreak > lastRewarded)) return null;
+
+  const discountCode = `STREAK${currentStreak}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const expiresAt = new Date();
+  expiresAt.setDate(expiresAt.getDate() + 30);
+  const discountEntry = {
+    id:        `disc_${Date.now()}`,
+    label:     '10% Off',
+    value:     10,
+    rarity:    'common',
+    emoji:     '🔥',
+    code:      discountCode,
+    expiresAt: expiresAt.toISOString(),
+    used:      false,
+    source:    'streak',
+  };
+  return {
+    fields: {
+      lastStreakRewardStreak: currentStreak,
+      xp: (user.xp || 0) + STREAK_REWARD_XP,
+      discounts: [...(Array.isArray(user.discounts) ? user.discounts : []), discountEntry],
+    },
+    streakReward: { days: currentStreak, xpAwarded: STREAK_REWARD_XP, discountCode, discountValue: 10 },
+  };
+}
+
 // Computes fresh stats from `results` (must be sorted createdAt desc) against
 // `user`'s current streak fields, persists them, and returns the computed
 // values so the caller can reuse them without re-deriving.
@@ -89,12 +126,6 @@ async function computeAndSyncUserStats(user, results, { advanceStreak = false } 
   const newLastQuizDate = results.length > 0 ? results[0].createdAt : (user.lastQuizDate || null);
   const roundedHours = parseFloat(hoursPracticed.toFixed(1));
 
-  // Every 7-day streak milestone (7, 14, 21, ...) pays out once — gated on
-  // lastStreakRewardStreak so re-computing stats later the same day (or a
-  // streak that later breaks and climbs back past an old milestone) never
-  // double-pays the same milestone.
-  const STREAK_REWARD_XP = 50;
-  const lastRewarded = user.lastStreakRewardStreak || 0;
   let streakReward = null;
   const setFields = {
     quizzesTaken, averageScore, totalScore, accuracy,
@@ -104,25 +135,12 @@ async function computeAndSyncUserStats(user, results, { advanceStreak = false } 
     lastStreakCreditDate: newStreakCreditDate,
   };
 
-  if (advanceStreak && currentStreak > 0 && currentStreak % 7 === 0 && currentStreak > lastRewarded) {
-    const discountCode = `STREAK${currentStreak}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 30);
-    const discountEntry = {
-      id:        `disc_${Date.now()}`,
-      label:     '10% Off',
-      value:     10,
-      rarity:    'common',
-      emoji:     '🔥',
-      code:      discountCode,
-      expiresAt: expiresAt.toISOString(),
-      used:      false,
-      source:    'streak',
-    };
-    setFields.lastStreakRewardStreak = currentStreak;
-    setFields.xp = (user.xp || 0) + STREAK_REWARD_XP;
-    setFields.discounts = [...(Array.isArray(user.discounts) ? user.discounts : []), discountEntry];
-    streakReward = { days: currentStreak, xpAwarded: STREAK_REWARD_XP, discountCode, discountValue: 10 };
+  if (advanceStreak) {
+    const reward = buildStreakReward(user, currentStreak);
+    if (reward) {
+      Object.assign(setFields, reward.fields);
+      streakReward = reward.streakReward;
+    }
   }
 
   const User = mongoose.model('User');
@@ -143,6 +161,8 @@ async function computeAndSyncUserStats(user, results, { advanceStreak = false } 
 // completion. Shares the lastStreakCreditDate gate with
 // computeAndSyncUserStats's advanceStreak path so a quiz and a plain visit
 // on the same day never double-advance the streak, whichever happens first.
+// Also pays out the 7-day milestone reward (via buildStreakReward) when a
+// visit is what crosses it, same as a quiz would.
 // Also bumps lastActive, which nothing was previously writing.
 async function recordDailyVisit(user) {
   const today = new Date();
@@ -157,7 +177,7 @@ async function recordDailyVisit(user) {
     // refresh lastActive, don't touch the streak fields.
     const User = mongoose.model('User');
     await User.updateOne({ _id: user._id }, { $set: { lastActive: today } });
-    return { currentStreak, bestStreak };
+    return { currentStreak, bestStreak, streakReward: null, xp: user.xp || 0 };
   }
 
   if (lastStreakCreditDate && isConsecutiveDay(lastStreakCreditDate, today)) {
@@ -167,12 +187,18 @@ async function recordDailyVisit(user) {
   }
   if (currentStreak > bestStreak) bestStreak = currentStreak;
 
-  const User = mongoose.model('User');
-  await User.updateOne({ _id: user._id }, {
-    $set: { currentStreak, bestStreak, lastStreakCreditDate: today, lastActive: today },
-  });
+  const setFields = { currentStreak, bestStreak, lastStreakCreditDate: today, lastActive: today };
+  let streakReward = null;
+  const reward = buildStreakReward(user, currentStreak);
+  if (reward) {
+    Object.assign(setFields, reward.fields);
+    streakReward = reward.streakReward;
+  }
 
-  return { currentStreak, bestStreak };
+  const User = mongoose.model('User');
+  await User.updateOne({ _id: user._id }, { $set: setFields });
+
+  return { currentStreak, bestStreak, streakReward, xp: setFields.xp ?? (user.xp || 0) };
 }
 
 module.exports = { isConsecutiveDay, isSameDay, computeAndSyncUserStats, recordDailyVisit };
