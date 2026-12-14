@@ -281,7 +281,7 @@ ${chapter.title}
 
 Solve it fully and rigorously:
 - Show every step of your working clearly, in order — never skip steps or jump straight to the answer.
-- Use LaTeX math notation for any mathematical expression: wrap inline math in single dollar signs (e.g. $x^2 + 3x - 4 = 0$) and larger/display equations in double dollar signs (e.g. $$\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$$).
+- Use LaTeX math notation for any mathematical expression: wrap inline math in single dollar signs (e.g. $x^2 + 3x - 4 = 0$) and larger/display equations in double dollar signs (e.g. $$\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$$). Never use a bare dollar sign for a money amount (don't write "$4,000") — the renderer treats a pair of dollar signs as a math formula, so a currency "$" breaks the next real equation after it. Write "₦4,000" or spell out the currency instead.
 - If the question has multiple parts (a, b, c...), solve each part separately under its own "## Part (a)" style sub-heading.
 - CRITICAL for accuracy: before writing "## Final Answer", independently recompute each final result a second time (substitute it back into the original equation/condition, or redo the calculation a different way) to confirm it actually checks out. If the second pass disagrees with the first, find the error and redo the working until both agree — never present a result you haven't actually verified this way.
 - End with a clearly labeled "## Final Answer" section stating the final result(s) plainly.
