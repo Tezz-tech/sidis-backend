@@ -16,6 +16,7 @@ const ExamForecast = require("../models/ExamForecast");
 const Package = require("../models/Package");
 const Referral = require("../models/Referral");
 const DiscountCode = require("../models/DiscountCode");
+const FeatureReview = require("../models/FeatureReview");
 const { extractPdfText, pdfParseAvailable } = require("../utils/pdfExtract");
 const { resolveUploadedFiles } = require("../utils/blobFetch");
 const { DISCIPLINE_MCQ_INSTRUCTION } = require("../utils/disciplinePrompt");
@@ -103,6 +104,43 @@ router.post("/login", async (req, res) => {
 
 // Every route below this line requires a valid admin JWT.
 router.use(adminAuth);
+
+// ==================== FEATURE REVIEWS ====================
+router.get('/feature-reviews', async (req, res) => {
+  try {
+    const feature = (req.query.feature || '').trim();
+    const rating = parseInt(req.query.rating, 10);
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = 25;
+    const filter = {};
+    if (feature) filter.feature = feature;
+    if (Number.isInteger(rating) && rating >= 1 && rating <= 5) filter.rating = rating;
+
+    const [reviews, summary, total] = await Promise.all([
+      FeatureReview.find(filter)
+        .populate('userId', 'fullName email')
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      FeatureReview.aggregate([
+        { $group: {
+          _id: '$feature',
+          count: { $sum: 1 },
+          averageRating: { $avg: '$rating' },
+          comments: { $sum: { $cond: [{ $ne: ['$reason', ''] }, 1, 0] } },
+        } },
+        { $sort: { count: -1, _id: 1 } },
+      ]),
+      FeatureReview.countDocuments(filter),
+    ]);
+
+    res.json({ success: true, reviews, summary, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+  } catch (error) {
+    console.error('[admin] feature reviews error:', error.message);
+    res.status(500).json({ error: 'Failed to fetch feature reviews.' });
+  }
+});
 
 // ==================== USERS MANAGEMENT ====================
 

@@ -14,6 +14,8 @@ let quizRoutes = null;
 try { quizRoutes = require('./routes/quizzes'); console.log('quiz routes: loaded'); } catch (e) { console.error('quiz load error:', e.message, e.stack); }
 let adminRoutes = null;
 try { adminRoutes = require('./routes/admin'); console.log('admin routes: loaded'); } catch (e) { console.error('admin load error:', e.message, e.stack); }
+let feedbackRoutes = null;
+try { feedbackRoutes = require('./routes/feedback'); console.log('feedback routes: loaded'); } catch (e) { console.error('feedback load error:', e.message, e.stack); }
 let flashcardRoutes = null;
 try { flashcardRoutes = require('./routes/flashcards'); console.log('flashcard routes: loaded'); } catch (e) { console.error('flashcard load error:', e.message, e.stack); }
 let gamificationRoutes = null;
@@ -168,6 +170,8 @@ if (!adminRouter || (typeof adminRouter !== 'function' && typeof adminRouter !==
 } else {
   app.use('/api/admin', adminRouter);
 }
+
+if (feedbackRoutes) app.use('/api/feedback', feedbackRoutes);
 
 if (flashcardRoutes) app.use('/api/flashcards', flashcardRoutes);
 if (gamificationRoutes)  app.use('/api/gamification',  gamificationRoutes);
