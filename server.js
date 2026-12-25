@@ -52,6 +52,8 @@ let speechRoutes = null;
 try { speechRoutes = require('./routes/speech'); console.log('speech routes: loaded'); } catch (e) { console.error('speech load error:', e.message, e.stack); }
 let topicSetRoutes = null;
 try { topicSetRoutes = require('./routes/topicset'); console.log('topic set routes: loaded'); } catch (e) { console.error('topic set load error:', e.message, e.stack); }
+let materialsRoutes = null;
+try { materialsRoutes = require('./routes/materials'); console.log('materials routes: loaded'); } catch (e) { console.error('materials load error:', e.message, e.stack); }
 const fileUpload = require('express-fileupload');
 const cors = require('cors');
 
@@ -64,7 +66,7 @@ const corsOptions = {
   origin: true,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'X-Client-Timezone'],
   optionsSuccessStatus: 200,
 };
 app.use(cors(corsOptions));
@@ -197,6 +199,7 @@ if (tutorRoutes)         app.use('/api/tutor',         tutorRoutes);
 if (mausbotRoutes)       app.use('/api/mausbot',       mausbotRoutes);
 if (speechRoutes)        app.use('/api/speech',        speechRoutes);
 if (topicSetRoutes)      app.use('/api/topic-set',     topicSetRoutes);
+if (materialsRoutes)     app.use('/api/materials',    materialsRoutes);
 
 // -------------------------------------------------
 // 5. JSON 404 for any unmatched route (so CORS headers are always present)

@@ -9,21 +9,32 @@
 
 const mongoose = require('mongoose');
 
-function isConsecutiveDay(date1, date2) {
-  const d1 = new Date(date1);
-  const d2 = new Date(date2);
-  d1.setHours(0, 0, 0, 0);
-  d2.setHours(0, 0, 0, 0);
-  const diff = Math.round((d2 - d1) / (1000 * 60 * 60 * 24));
-  return diff === 1;
+function dateKeyInTimeZone(value, timeZone = 'UTC') {
+  const date = new Date(value);
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
 }
 
-function isSameDay(date1, date2) {
-  const d1 = new Date(date1);
-  const d2 = new Date(date2);
-  return d1.getFullYear() === d2.getFullYear() &&
-    d1.getMonth() === d2.getMonth() &&
-    d1.getDate() === d2.getDate();
+function isConsecutiveDay(date1, date2, timeZone = 'UTC') {
+  const [year1, month1, day1] = dateKeyInTimeZone(date1, timeZone).split('-').map(Number);
+  const [year2, month2, day2] = dateKeyInTimeZone(date2, timeZone).split('-').map(Number);
+  const firstDay = Date.UTC(year1, month1 - 1, day1);
+  const secondDay = Date.UTC(year2, month2 - 1, day2);
+  return (secondDay - firstDay) === 86400000;
+}
+
+function isSameDay(date1, date2, timeZone = 'UTC') {
+  return dateKeyInTimeZone(date1, timeZone) === dateKeyInTimeZone(date2, timeZone);
 }
 
 // Every 7-day streak milestone (7, 14, 21, ...) pays out once — gated on
@@ -76,7 +87,7 @@ function buildStreakReward(user, currentStreak) {
 // currentStreak/bestStreak back untouched; only the real completion path is
 // allowed to move them from here (recordDailyVisit is the other, separate
 // path allowed to move them, from simply opening the app).
-async function computeAndSyncUserStats(user, results, { advanceStreak = false } = {}) {
+async function computeAndSyncUserStats(user, results, { advanceStreak = false, timeZone = 'UTC' } = {}) {
   const quizzesTaken = results.length;
   const totalScore   = results.reduce((sum, r) => sum + (r.score || 0), 0);
   const averageScore = quizzesTaken > 0 ? Math.round(totalScore / quizzesTaken) : 0;
@@ -98,9 +109,9 @@ async function computeAndSyncUserStats(user, results, { advanceStreak = false } 
 
   if (advanceStreak && quizzesTaken > 0) {
     if (lastStreakCreditDate) {
-      if (isSameDay(lastStreakCreditDate, today)) {
+      if (isSameDay(lastStreakCreditDate, today, timeZone)) {
         // already counted today, streak stays
-      } else if (isConsecutiveDay(lastStreakCreditDate, today)) {
+      } else if (isConsecutiveDay(lastStreakCreditDate, today, timeZone)) {
         currentStreak += 1;
       } else {
         currentStreak = 1; // streak broken
@@ -164,7 +175,7 @@ async function computeAndSyncUserStats(user, results, { advanceStreak = false } 
 // Also pays out the 7-day milestone reward (via buildStreakReward) when a
 // visit is what crosses it, same as a quiz would.
 // Also bumps lastActive, which nothing was previously writing.
-async function recordDailyVisit(user) {
+async function recordDailyVisit(user, timeZone = 'UTC') {
   const today = new Date();
   // Same lastQuizDate fallback as computeAndSyncUserStats, for the same
   // migration reason — see its comment.
@@ -172,7 +183,7 @@ async function recordDailyVisit(user) {
   let currentStreak = user.currentStreak || 0;
   let bestStreak     = user.bestStreak    || 0;
 
-  if (lastStreakCreditDate && isSameDay(lastStreakCreditDate, today)) {
+  if (lastStreakCreditDate && isSameDay(lastStreakCreditDate, today, timeZone)) {
     // Already credited today (by an earlier visit or a quiz) — just
     // refresh lastActive, don't touch the streak fields.
     const User = mongoose.model('User');
@@ -180,7 +191,7 @@ async function recordDailyVisit(user) {
     return { currentStreak, bestStreak, streakReward: null, xp: user.xp || 0 };
   }
 
-  if (lastStreakCreditDate && isConsecutiveDay(lastStreakCreditDate, today)) {
+  if (lastStreakCreditDate && isConsecutiveDay(lastStreakCreditDate, today, timeZone)) {
     currentStreak += 1;
   } else {
     currentStreak = 1; // no prior credit, or the streak was broken

@@ -875,7 +875,10 @@ router.post("/quiz-results", auth, async (req, res) => {
           // these fields directly off the User doc, but previously they were
           // only refreshed when the user happened to load their own
           // dashboard, silently going stale for everyone else in between.
-          const statsResult = await computeAndSyncUserStats(user, allResults, { advanceStreak: true });
+          const statsResult = await computeAndSyncUserStats(user, allResults, {
+            advanceStreak: true,
+            timeZone: req.get('X-Client-Timezone') || 'UTC',
+          });
           streakReward = statsResult.streakReward || null;
         }
       }

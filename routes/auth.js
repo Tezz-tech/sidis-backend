@@ -83,8 +83,10 @@ router.post('/signup', async (req, res) => {
       }).catch((e) => console.error('[referrals] signup record error:', e.message));
     }
 
-    // Generate token
-    const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    const sessionId = crypto.randomUUID();
+    user.activeSessionId = sessionId;
+    await user.save();
+    const token = jwt.sign({ userId: user._id, sessionId }, process.env.JWT_SECRET, { expiresIn: '7d' });
 
     res.status(201).json({
       token,
@@ -120,11 +122,14 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: 'Invalid credentials' });
     }
     
-    // Generate token
-    const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    const previousSessionReplaced = !!user.activeSessionId;
+    const sessionId = crypto.randomUUID();
+    await User.updateOne({ _id: user._id }, { $set: { activeSessionId: sessionId } });
+    const token = jwt.sign({ userId: user._id, sessionId }, process.env.JWT_SECRET, { expiresIn: '7d' });
     
     res.json({
       token,
+      previousSessionReplaced,
       user: {
         id: user._id,
         fullName: user.fullName,
@@ -136,6 +141,20 @@ router.post('/login', async (req, res) => {
   } catch (error) {
     console.error('Login error:', error);
     res.status(500).json({ error: 'Error logging in' });
+  }
+});
+
+router.post('/logout', auth, async (req, res) => {
+  try {
+    const revokedSessionId = crypto.randomUUID();
+    await User.updateOne(
+      { _id: req.user.userId, activeSessionId: req.user.sessionId || null },
+      { $set: { activeSessionId: revokedSessionId } }
+    );
+    res.json({ success: true });
+  } catch (error) {
+    console.error('[auth] logout error:', error.message);
+    res.status(500).json({ error: 'Could not end the session cleanly.' });
   }
 });
 

@@ -62,7 +62,8 @@ router.get('/profile', auth, async (req, res) => {
     // a quiz. Update the in-memory user before badge checks below so a
     // streak badge/milestone earned purely by showing up today still fires
     // immediately instead of waiting for the next quiz.
-    const visit = await recordDailyVisit(user);
+    const timeZone = req.get('X-Client-Timezone') || 'UTC';
+    const visit = await recordDailyVisit(user, timeZone);
     user.currentStreak = visit.currentStreak;
     user.bestStreak     = visit.bestStreak;
     user.xp             = visit.xp;

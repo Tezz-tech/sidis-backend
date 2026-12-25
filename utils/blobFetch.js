@@ -17,14 +17,17 @@ function isTrustedBlobUrl(url) {
   }
 }
 
-async function fetchBlobFile(url, displayName) {
+async function fetchBlobFile(url, displayName, { maxBytes } = {}) {
   if (!isTrustedBlobUrl(url)) throw new Error('Not a recognised upload URL.');
 
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Could not retrieve the uploaded file (status ${res.status}).`);
+  const declaredLength = Number(res.headers.get('content-length'));
+  if (maxBytes && declaredLength > maxBytes) throw new Error('Uploaded file exceeds the allowed size.');
 
   const arrayBuffer = await res.arrayBuffer();
   const data = Buffer.from(arrayBuffer);
+  if (maxBytes && data.length > maxBytes) throw new Error('Uploaded file exceeds the allowed size.');
   const mimetype = res.headers.get('content-type') || 'application/octet-stream';
   // Blob storage adds a random suffix to the stored pathname, so prefer the
   // original filename the client sent alongside the URL when available.

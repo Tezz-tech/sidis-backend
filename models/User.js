@@ -43,6 +43,7 @@ const userSchema = new mongoose.Schema({
   lastLogin:         { type: Date,   default: null },
   lastActive:        { type: Date,   default: Date.now },
   isActive:          { type: Boolean, default: true },
+  activeSessionId:   { type: String, default: null },
 
   // ── Gamification ──────────────────────────────────────
   xp:    { type: Number, default: 0 },
