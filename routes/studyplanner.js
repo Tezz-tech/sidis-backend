@@ -674,9 +674,9 @@ router.get('/schedule-context', auth, async (req, res) => {
 });
 
 // ─── GET /api/study-planner/next-session ──────────────────────────────────────
-// The single nearest due/overdue session across ALL of the user's plans —
-// powers the dashboard's "what's next" hero so the student never has to dig
-// through the full planner just to see what to do right now.
+// Today's first unfinished session across ALL of the user's plans — powers the
+// dashboard's mission card. Overdue and upcoming sessions are left to the
+// planner itself.
 router.get('/next-session', auth, async (req, res) => {
   try {
     const plans = await StudyPlan.find({ userId: req.user.userId, generated: true }).lean();
@@ -685,33 +685,17 @@ router.get('/next-session', auth, async (req, res) => {
     const todayStart = new Date();
     todayStart.setUTCHours(0, 0, 0, 0);
 
-    let best = null; // most overdue/due-today session across all plans
+    let best = null;
     for (const plan of plans) {
       for (const s of plan.schedule) {
         if (s.completed) continue;
         const sessionDay = new Date(s.date);
         sessionDay.setUTCHours(0, 0, 0, 0);
-        const isPast = sessionDay < todayStart;
-        const isToday = sessionDay.getTime() === todayStart.getTime();
-        if (!isPast && !isToday) continue; // only due/overdue — not future sessions
-        if (!best || sessionDay < best.sessionDay) {
-          best = { session: s, plan, isPast, isToday, sessionDay };
-        }
+        if (sessionDay.getTime() !== todayStart.getTime()) continue;
+        best = { session: s, plan, isPast: false, isToday: true };
+        break;
       }
-    }
-
-    // Nothing due/overdue — fall back to the next upcoming session so the
-    // hero can say "next up" instead of showing nothing.
-    if (!best) {
-      for (const plan of plans) {
-        for (const s of plan.schedule) {
-          if (s.completed) continue;
-          const sessionDay = new Date(s.date);
-          if (!best || sessionDay < best.sessionDay) {
-            best = { session: s, plan, isPast: false, isToday: false, sessionDay };
-          }
-        }
-      }
+      if (best) break;
     }
 
     if (!best) return res.json({ success: true, session: null, hasPlan: true });
